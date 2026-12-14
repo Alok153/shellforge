@@ -1,0 +1,90 @@
+{
+  "version": 2,
+  "updated": "2026-12-08",
+  "agents": [
+    {
+      "id": "opencode",
+      "name": "OpenCode",
+      "command": "opencode",
+      "kind": "shell",
+      "installCommand": "npm install -g opencode-ai",
+      "tags": ["Free Tier", "Open Source"],
+      "summary": "Open-source terminal agent with free hosted models through OpenCode Zen. Runs in any project folder.",
+      "free": "Free hosted models via OpenCode Zen; no card required for the free tier.",
+      "login": "Sign in with GitHub or paste an API key on the first run.",
+      "docsUrl": "https://opencode.ai/docs/"
+    },
+    {
+      "id": "free-pi",
+      "name": "Free-Pi",
+      "command": "free-pi-cli",
+      "kind": "shell",
+      "installCommand": "npm install -g free-pi-cli@latest",
+      "tags": ["Free Tier", "No Card", "Open Source"],
+      "summary": "A free, Pi-compatible coding CLI with hosted models. The first run opens a short sign-in flow in the terminal.",
+      "free": "Free hosted models with no card and a generous daily allowance.",
+      "login": "Follow the one-time sign-in link printed on first launch.",
+      "docsUrl": "https://www.npmjs.com/package/free-pi-cli"
+    },
+    {
+      "id": "antigravity",
+      "name": "Antigravity CLI",
+      "command": "agy",
+      "kind": "shell",
+      "installCommand": "curl -fsSL https://antigravity.google/cli/install.sh | bash",
+      "tags": ["Free Tier", "No Card"],
+      "summary": "Google Antigravity's terminal agent with a free Gemini-backed tier.",
+      "free": "Free Gemini-backed tier with rate limits; no card required.",
+      "login": "Sign in with a Google account on first launch.",
+      "docsUrl": "https://antigravity.google/docs/cli"
+    },
+    {
+      "id": "copilot-cli",
+      "name": "GitHub Copilot CLI",
+      "command": "copilot",
+      "kind": "shell",
+      "installCommand": "npm install -g @github/copilot",
+      "tags": ["Free Tier", "No Card"],
+      "summary": "GitHub's coding agent in the terminal, signed in with your GitHub account.",
+      "free": "The free Copilot plan includes a limited number of agent requests each month.",
+      "login": "Sign in with GitHub on first launch.",
+      "docsUrl": "https://docs.github.com/en/copilot"
+    },
+    {
+      "id": "pi",
+      "name": "Pi",
+      "command": "pi",
+      "kind": "shell",
+      "installCommand": "npm install -g --ignore-scripts @earendil-works/pi-coding-agent",
+      "tags": ["Open Source", "BYOK / Local"],
+      "summary": "A small open-source coding agent that works with hosted keys or a local model.",
+      "free": "Free to run with a local Ollama model or a free API key from OpenRouter, Gemini or Groq.",
+      "login": "Pick a provider or a local model on first run; keys come from Settings > API keys.",
+      "docsUrl": "https://github.com/earendil-works/pi"
+    },
+    {
+      "id": "aider",
+      "name": "Aider",
+      "command": "aider",
+      "kind": "shell",
+      "installCommand": "python3 -m pip install --user aider-install && /root/.local/bin/aider-install",
+      "tags": ["Open Source", "BYOK / Local"],
+      "summary": "Pair-programming in your terminal with git-aware edits and automatic commits.",
+      "free": "Free with your own OpenRouter, Gemini or Groq key, or a local model.",
+      "login": "Set a key in Settings > API keys, or point it at Ollama.",
+      "docsUrl": "https://aider.chat/docs/"
+    },
+    {
+      "id": "goose",
+      "name": "Goose CLI",
+      "command": "goose",
+      "kind": "shell",
+      "installCommand": "curl -fsSL https://github.com/block/goose/releases/download/stable/download_cli.sh | CONFIGURE=false bash",
+      "tags": ["Open Source", "BYOK / Local"],
+      "summary": "Block's extensible open-source agent with recipes and tool extensions.",
+      "free": "Free to run with a local Ollama model or your own API key.",
+      "login": "Run goose configure after install, or add a key in Settings > API keys.",
+      "docsUrl": "https://block.github.io/goose/"
+    }
+  ]
+}

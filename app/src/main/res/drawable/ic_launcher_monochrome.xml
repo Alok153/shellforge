@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Themed (monochrome) layer. Android ignores colour and tints the alpha mask. The anvil and spark
+  stay solid; the prompt is carved straight through the body so the theme background shows in it.
+  The prompt holes use the same 2.8-unit round-capped stroke as the coloured layer.
+-->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:fillType="evenOdd"
+        android:pathData="M21,38 L29,33 L74,33 L77,36 L77,41 L39,41 L31,43 Z M34,41 L70,41 L70,55 L64,55 L64,56 L40,56 L40,55 L34,55 Z M40,56 L64,56 L62,62 L64,65 L66,66 L75,66 L75,76 L33,76 L33,66 L42,66 L44,65 L46,62 Z M46.84,43.88 L50.84,46.88 A1.4,1.4 0 0 1 50.84,49.12 L46.84,52.12 A1.4,1.4 0 0 1 45.16,49.88 L47.67,48 L45.16,46.12 A1.4,1.4 0 0 1 46.84,43.88 Z M53.4,49.6 L57.6,49.6 A1.4,1.4 0 0 1 59,51 A1.4,1.4 0 0 1 57.6,52.4 L53.4,52.4 A1.4,1.4 0 0 1 52,51 A1.4,1.4 0 0 1 53.4,49.6 Z" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M70,24 L73,28 L78,29 L73,30 L70,35 L67,30 L62,29 L67,28 Z M61,27 L63,29 L61,31 L59,29 Z M80,39 L82,41 L80,43 L78,41 Z" />
+</vector>

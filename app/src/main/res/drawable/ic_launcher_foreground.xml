@@ -1,0 +1,55 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  ShellForge launcher mark, foreground layer.
+
+  A single amber face with a horn, an orange anvil body, a dark terminal screen cut into the chest
+  and a spark thrown off the strike. The screen carries the amber prompt, so the forge and the
+  shell read as one object. Geometry is kept in sync with tools/make-icons.py.
+-->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Anvil face: long working surface, pointed horn on the left, squared heel on the right. -->
+    <path
+        android:fillColor="#FFFF9F43"
+        android:pathData="M21,38 L29,33 L74,33 L77,36 L77,41 L39,41 L31,43 Z" />
+
+    <!-- Shoulder block, waist and flared foot. -->
+    <path
+        android:fillColor="#FFFF6B1A"
+        android:pathData="M34,41 L70,41 L70,55 L64,55 L64,56 L40,56 L40,55 L34,55 Z M40,56 L64,56 L62,62 L64,65 L66,66 L75,66 L75,76 L33,76 L33,66 L42,66 L44,65 L46,62 Z" />
+
+    <!-- Terminal screen inset into the chest. -->
+    <path
+        android:fillColor="#FF0B0B0D"
+        android:pathData="M40.2,43 L62.8,43 A1.2,1.2 0 0 1 64,44.2 L64,51.8 A1.2,1.2 0 0 1 62.8,53 L40.2,53 A1.2,1.2 0 0 1 39,51.8 L39,44.2 A1.2,1.2 0 0 1 40.2,43 Z" />
+
+    <!-- Prompt on the screen: > _ -->
+    <path
+        android:fillColor="@android:color/transparent"
+        android:pathData="M46,45 L50,48 L46,51"
+        android:strokeColor="#FFFF9F43"
+        android:strokeWidth="2.8"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+    <path
+        android:fillColor="@android:color/transparent"
+        android:pathData="M52,51 L59,51"
+        android:strokeColor="#FFFF9F43"
+        android:strokeWidth="2.8"
+        android:strokeLineCap="round" />
+
+    <!-- Spark and chips thrown off the strike, kept inside the safe circle. -->
+    <path
+        android:fillColor="#FFFF9F43"
+        android:pathData="M70,24 L73,28 L78,29 L73,30 L70,35 L67,30 L62,29 L67,28 Z" />
+    <path
+        android:fillColor="#FFFF6B1A"
+        android:pathData="M61,27 L63,29 L61,31 L59,29 Z" />
+    <path
+        android:fillColor="#FFFF9F43"
+        android:pathData="M80,39 L82,41 L80,43 L78,41 Z" />
+</vector>

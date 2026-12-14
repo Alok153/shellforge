@@ -1,0 +1,22 @@
+*.iml
+.gradle/
+/local.properties
+/.idea/
+.DS_Store
+/build/
+**/build/
+/captures/
+.externalNativeBuild/
+.cxx/
+*.keystore
+*.jks
+*.p12
+dist/
+
+# >>> BlueprintX Pre-Push Guard (managed) >>>
+/app/src/main/assets/compat-shim-arm64-v8a.so
+/app/src/main/assets/debian-arm64-v8a.bin
+/app/src/main/assets/debian-x86_64.bin
+/app/src/main/assets/compat-shim-x86_64.so
+# <<< BlueprintX Pre-Push Guard (managed) <<<
+.git.corrupt.*
