@@ -115,3 +115,55 @@ internal object LinuxLaunchLog {
 
     private fun logFile(app: String): String = LinuxLaunchEnvironment.logFileName(app)
 }
+
+/**
+ * Builds the guest shell command used by the X11 log viewer's "Dump Thread Stack" action.
+ * It walks `/proc` for the child `java` process (preferring one whose command line mentions the
+ * app) and sends `kill -QUIT`, which makes HotSpot print a full thread dump to STDERR (the app log).
+ */
+internal object LinuxThreadDump {
+    fun shellQuote(value: String): String = "'" + value.replace("'", "'\\''") + "'"
+
+    fun command(appBin: String): String {
+        val quotedBin = shellQuote(appBin)
+        val name = appBin.substringAfterLast('/').ifBlank { appBin }
+        val quotedName = shellQuote(name)
+        return """
+            app_bin=$quotedBin
+            app_name=$quotedName
+            find_java() {
+              local comm pid candidate cmdline
+              for comm in /proc/[0-9]*/comm; do
+                [ -r "${'$'}comm" ] || continue
+                [ "${'$'}(cat "${'$'}comm" 2>/dev/null || true)" = "java" ] || continue
+                pid="${'$'}{comm#/proc/}"
+                pid="${'$'}{pid%/comm}"
+                cmdline="${'$'}(tr '\0' ' ' < "/proc/${'$'}pid/cmdline" 2>/dev/null || true)"
+                case "${'$'}cmdline" in
+                  *"${'$'}app_name"*) printf '%s\n' "${'$'}pid"; return 0 ;;
+                esac
+              done
+              for comm in /proc/[0-9]*/comm; do
+                [ -r "${'$'}comm" ] || continue
+                [ "${'$'}(cat "${'$'}comm" 2>/dev/null || true)" = "java" ] || continue
+                pid="${'$'}{comm#/proc/}"
+                pid="${'$'}{pid%/comm}"
+                printf '%s\n' "${'$'}pid"
+                return 0
+              done
+              return 1
+            }
+            pid="${'$'}(find_java || true)"
+            if [ -z "${'$'}pid" ]; then
+              echo "No child java process found for ${'$'}app_bin"
+              exit 2
+            fi
+            if kill -QUIT "${'$'}pid" 2>/dev/null; then
+              echo "Sent kill -QUIT to java PID ${'$'}pid"
+            else
+              echo "Could not send kill -QUIT to java PID ${'$'}pid"
+              exit 3
+            fi
+        """.trimIndent()
+    }
+}

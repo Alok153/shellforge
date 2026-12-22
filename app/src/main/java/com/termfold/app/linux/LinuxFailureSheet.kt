@@ -20,6 +20,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -30,6 +31,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -43,6 +45,10 @@ import androidx.compose.ui.window.DialogProperties
 import com.termfold.app.ui.theme.Mono
 import com.termfold.app.ui.theme.Palette
 import com.termfold.app.ui.theme.TermFoldIcons
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /** Everything the error sheet needs to explain and recover from a failed graphical launch. */
 internal data class LaunchFailure(
@@ -168,7 +174,10 @@ internal fun AppFailureSheet(
 @Composable
 internal fun LaunchLogDialog(app: LinuxApp, appName: String, onDismiss: () -> Unit) {
     val context = LocalContext.current
-    val log = remember(app.id) { LinuxApps.readLog(context, app, 64_000) }
+    val scope = rememberCoroutineScope()
+    var log by remember(app.id) { mutableStateOf(LinuxApps.readLog(context, app, 64_000)) }
+    var stackBusy by remember(app.id) { mutableStateOf(false) }
+    var stackMessage by remember(app.id) { mutableStateOf<String?>(null) }
     AlertDialog(
         onDismissRequest = onDismiss,
         shape = RectangleShape,
@@ -187,19 +196,63 @@ internal fun LaunchLogDialog(app: LinuxApp, appName: String, onDismiss: () -> Un
             }
         },
         text = {
-            if (log.isBlank()) {
-                Text("No launch log has been written yet.", color = Palette.TextDim)
-            } else {
-                Text(
-                    text = log,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(max = 420.dp)
-                        .verticalScroll(rememberScrollState()),
-                    color = Palette.TextDim,
-                    fontFamily = Mono,
-                    style = MaterialTheme.typography.bodySmall,
-                )
+            Column {
+                if (log.isBlank()) {
+                    Text("No launch log has been written yet.", color = Palette.TextDim)
+                } else {
+                    Text(
+                        text = log,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 360.dp)
+                            .verticalScroll(rememberScrollState()),
+                        color = Palette.TextDim,
+                        fontFamily = Mono,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+                stackMessage?.let { message ->
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        text = message,
+                        color = Palette.TextDim,
+                        fontFamily = Mono,
+                        style = MaterialTheme.typography.labelSmall,
+                    )
+                }
+            }
+        },
+        dismissButton = {
+            TextButton(
+                enabled = !stackBusy,
+                onClick = {
+                    if (stackBusy) return@TextButton
+                    stackBusy = true
+                    stackMessage = null
+                    scope.launch {
+                        val result = withContext(Dispatchers.IO) {
+                            runCatching { LinuxApps.dumpThreadStack(context.applicationContext, app) }
+                                .getOrElse { it.message ?: "Could not dump Java thread stack" }
+                        }
+                        // SIGQUIT makes HotSpot print asynchronously to the app log.
+                        delay(700)
+                        log = withContext(Dispatchers.IO) {
+                            LinuxApps.readLog(context.applicationContext, app, 64_000)
+                        }
+                        stackMessage = result
+                        stackBusy = false
+                    }
+                },
+            ) {
+                if (stackBusy) {
+                    CircularProgressIndicator(
+                        Modifier.size(14.dp),
+                        strokeWidth = 2.dp,
+                        color = Palette.Accent,
+                    )
+                } else {
+                    Text("Dump Thread Stack", color = Palette.Accent, maxLines = 1)
+                }
             }
         },
         confirmButton = {

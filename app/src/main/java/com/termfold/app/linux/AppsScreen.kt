@@ -85,6 +85,12 @@ fun AppsScreen(onOpenDrawer: () -> Unit = {}, onSubScreenChange: (Boolean) -> Un
                     TextButton({ options=null; LinuxApps.setSoftware(c,app,!software) },Modifier.fillMaxWidth()) {
                         Text(if (software) "Use GPU rendering (VirGL)" else "Use software rendering")
                     }
+                    val javaMode = LinuxApps.javaMode(c, app, meta?.entry?.executable ?: app.bin)
+                    if (!app.firefox) {
+                        TextButton({ options=null; LinuxApps.setJavaMode(c, app, !javaMode) },Modifier.fillMaxWidth()) {
+                            Text("Java / Swing mode: " + if (javaMode) "On" else "Off")
+                        }
+                    }
                     if (!app.firefox) TextButton({ options=null; compatibility=app },Modifier.fillMaxWidth()) { Text("Electron compatibility") }
                 }
                 TextButton({ options=null; logsFor=app },Modifier.fillMaxWidth()) { Text("Launch logs") }

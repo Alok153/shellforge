@@ -92,18 +92,26 @@ object TerminalHost : TerminalHostCallbacks {
     private val _fontSize = MutableStateFlow(DEFAULT_FONT_SP)
     val fontSize: StateFlow<Int> = _fontSize.asStateFlow()
 
-    /** All stored sessions, keyed by "folderId/sessionId". */
+    /** All stored sessions, keyed by "folderId/sessionId". Guarded by [lock]. */
     private val entries = LinkedHashMap<String, Entry>()
+
+    /**
+     * Serializes session-map mutations and PTY lifecycle transitions. Restarts can be requested
+     * from background work or rapid UI taps; holding this lock around teardown + start keeps a
+     * session key from being opened twice or its native PTY descriptor closed twice.
+     */
+    private val lock = Any()
 
     private var currentKey: String? = null
     private var bridge: TerminalBridge? = null
 
     // A tile owns its view only while mounted. The session survives layout changes.
     private val views = mutableMapOf<String, com.termux.view.TerminalView>()
-    fun attach(key: String, view: com.termux.view.TerminalView) { views[key] = view }
-    fun detach(key: String, view: com.termux.view.TerminalView) { views.remove(key, view) }
-    fun sessionFor(key: String) = entries[key]?.session
-    fun bridgeFor(key: String) = entries[key]?.bridge
+    private fun viewFor(key: String) = synchronized(lock) { views[key] }
+    fun attach(key: String, view: com.termux.view.TerminalView) = synchronized(lock) { views[key] = view }
+    fun detach(key: String, view: com.termux.view.TerminalView) = synchronized(lock) { views.remove(key, view) }
+    fun sessionFor(key: String) = synchronized(lock) { entries[key]?.session }
+    fun bridgeFor(key: String) = synchronized(lock) { entries[key]?.bridge }
 
     /**
      * UI hooks. They are functions rather than direct references because the UI can be detached
@@ -121,9 +129,9 @@ object TerminalHost : TerminalHostCallbacks {
     const val MAX_FONT_SP = 28
     const val DEFAULT_FONT_SP = 13
 
-    val session: TerminalSession? get() = entries[currentKey]?.session
+    val session: TerminalSession? get() = synchronized(lock) { entries[currentKey]?.session }
 
-    val currentBridge: TerminalBridge? get() = bridge
+    val currentBridge: TerminalBridge? get() = synchronized(lock) { bridge }
 
     /** A stored shell as the notification watcher sees it. */
     data class LiveSession(
@@ -134,14 +142,16 @@ object TerminalHost : TerminalHostCallbacks {
         val working: Boolean,
     )
 
-    fun liveSessions(): List<LiveSession> = entries.map { (key, entry) ->
-        LiveSession(
-            key = key,
-            title = entry.spec.title,
-            folderLabel = entry.spec.workspace?.substringAfterLast('/').orEmpty(),
-            running = entry.session.isRunning,
-            working = entry.session.isRunning && entry.bridge.isWorking,
-        )
+    fun liveSessions(): List<LiveSession> = synchronized(lock) {
+        entries.map { (key, entry) ->
+            LiveSession(
+                key = key,
+                title = entry.spec.title,
+                folderLabel = entry.spec.workspace?.substringAfterLast('/').orEmpty(),
+                running = entry.session.isRunning,
+                working = entry.session.isRunning && entry.bridge.isWorking,
+            )
+        }
     }
 
     /**
@@ -161,9 +171,9 @@ object TerminalHost : TerminalHostCallbacks {
     }
 
     /** Whether the stored session for [key] is running something right now (see TerminalBridge). */
-    fun isWorking(key: String): Boolean {
-        val entry = entries[key] ?: return false
-        return entry.session.isRunning && entry.bridge.isWorking
+    fun isWorking(key: String): Boolean = synchronized(lock) {
+        val entry = entries[key] ?: return@synchronized false
+        entry.session.isRunning && entry.bridge.isWorking
     }
 
     /** The host key under which a folder's session entry is stored. */
@@ -173,9 +183,9 @@ object TerminalHost : TerminalHostCallbacks {
      * Ends the session stored for [key] and forgets it, releasing its PRoot process tree so an
      * idle shell stops consuming memory. The next open of this session starts a fresh one.
      */
-    fun closeSession(key: String) {
-        if (key !in entries) return
-        destroy(key)
+    fun closeSession(key: String) = synchronized(lock) {
+        if (key !in entries) return@synchronized
+        destroyLocked(key)
         _generation.value += 1
     }
 
@@ -184,21 +194,21 @@ object TerminalHost : TerminalHostCallbacks {
      * stored yet or the stored one has died. Cheap when the terminal is already up, so it is safe
      * to call from a Composable effect.
      */
-    fun ensureStarted(context: Context, key: String, spec: Spec) {
+    fun ensureStarted(context: Context, key: String, spec: Spec) = synchronized(lock) {
         val entry = entries[key]
         if (entry != null && entry.session.isRunning && entry.spec.copy(title = spec.title) == spec) {
             entry.spec = spec
             if (currentKey == key && entry.session.title.isNullOrBlank()) _title.value = spec.title
-            if (currentKey != key) switchTo(key)
-            return
+            if (currentKey != key) switchToLocked(key)
+            return@synchronized
         }
         // Nothing usable is stored: replace an exited (or stale-spec) entry with a fresh process.
-        destroy(key)
-        open(context.applicationContext, key, spec)
+        destroyLocked(key)
+        openLocked(context.applicationContext, key, spec)
     }
 
     /** Points the UI at an already-stored live session without touching any process. */
-    private fun switchTo(key: String) {
+    private fun switchToLocked(key: String) {
         val entry = entries[key] ?: return
         currentKey = key
         bridge = entry.bridge
@@ -208,17 +218,17 @@ object TerminalHost : TerminalHostCallbacks {
         Log.i(TAG, "Attached '${entry.spec.title}' (${entries.size} stored)")
     }
 
-    private fun open(context: Context, key: String, spec: Spec) {
+    private fun openLocked(context: Context, key: String, spec: Spec) {
         val callbacks = object : TerminalHostCallbacks by this {
             override fun terminalSession() = sessionFor(key)
             private var drawPending = false
             override fun onScreenUpdated() {
-                val view = views[key] ?: return
+                val view = viewFor(key) ?: return
                 if (drawPending) return
                 drawPending = true
                 view.postOnAnimation {
                     drawPending = false
-                    views[key]?.onScreenUpdated()
+                    viewFor(key)?.onScreenUpdated()
                 }
             }
             override fun onTitleChanged(title: String) {
@@ -247,15 +257,21 @@ object TerminalHost : TerminalHostCallbacks {
         Log.i(TAG, "Started '${spec.title}' workspace=${spec.workspace}")
     }
 
-    /** Ends one stored session and forgets it, which also ends its PRoot process tree. */
-    private fun destroy(key: String) {
-        val entry = entries.remove(key) ?: return
+    /**
+     * Ends one stored session and forgets it, which also ends its PRoot process tree. Removing
+     * the entry first makes this idempotent: a repeated close/restart cannot finish the same
+     * native PTY twice, and any cleanup error is logged instead of crashing the caller.
+     */
+    private fun destroyLocked(key: String): Boolean {
+        val entry = entries.remove(key) ?: return false
         runCatching { entry.session.finishIfRunning() }
             .onFailure { Log.w(TAG, "Could not finish the session cleanly", it) }
         if (currentKey == key) {
             currentKey = null
             bridge = null
         }
+        views.remove(key)
+        return true
     }
 
     /**
@@ -263,24 +279,37 @@ object TerminalHost : TerminalHostCallbacks {
      * and every visible terminal repaints with the new background.
      */
     fun recolor() {
-        entries.values.forEach { entry -> runCatching { entry.session.emulator?.mColors?.reset() } }
-        views.values.forEach { view ->
+        val snapshot = synchronized(lock) { entries.values.toList() }
+        snapshot.forEach { entry -> runCatching { entry.session.emulator?.mColors?.reset() } }
+        val snapshotViews = synchronized(lock) { views.values.toList() }
+        snapshotViews.forEach { view ->
             view.setBackgroundColor(ShellTheme.windowBackground)
             view.onScreenUpdated()
         }
     }
 
     /** Ends the displayed session and starts a fresh one with the same spec. */
-    fun restart(context: Context) {
-        val key = currentKey ?: return
-        restart(context, key)
+    fun restart(context: Context): Boolean {
+        val key = synchronized(lock) { currentKey } ?: return false
+        return restart(context, key)
     }
 
-    /** Ends the stored session for [key] and starts a fresh one with the same spec. */
-    fun restart(context: Context, key: String) {
-        val spec = entries[key]?.spec ?: return
-        destroy(key)
-        open(context.applicationContext, key, spec)
+    /**
+     * Ends the stored session for [key] and starts a fresh one with the same spec. Teardown and
+     * replacement happen under [lock] so concurrent callers cannot race the PTY close, and a
+     * failed start is logged and reported instead of crashing the UI thread.
+     */
+    fun restart(context: Context, key: String): Boolean = synchronized(lock) {
+        val spec = entries[key]?.spec ?: return@synchronized false
+        destroyLocked(key)
+        try {
+            openLocked(context.applicationContext, key, spec)
+            true
+        } catch (t: Throwable) {
+            Log.e(TAG, "Could not restart session '$key'", t)
+            _generation.value += 1
+            false
+        }
     }
 
     /** Sends raw text to the displayed shell, as if it had been typed. */
@@ -343,7 +372,7 @@ object TerminalHost : TerminalHostCallbacks {
     override fun terminalSession(): TerminalSession? = session
 
     override fun onScreenUpdated() {
-        views[currentKey]?.onScreenUpdated()
+        synchronized(lock) { views[currentKey] }?.onScreenUpdated()
     }
 
     override fun onTitleChanged(title: String) {
@@ -370,18 +399,22 @@ object TerminalHost : TerminalHostCallbacks {
     var onBellRung: ((key: String, title: String) -> Unit)? = null
 
     override fun onBell(session: TerminalSession) {
-        val (key, entry) = entries.entries.firstOrNull { it.value.session === session }?.toPair() ?: return
-        onBellRung?.invoke(key, entry.spec.title)
+        val found = synchronized(lock) {
+            entries.entries.firstOrNull { it.value.session === session }?.let { it.key to it.value.spec.title }
+        } ?: return
+        onBellRung?.invoke(found.first, found.second)
     }
 
     override fun onSessionFinished(session: TerminalSession) {
         // Several sessions run side by side, so the exit only counts as *the* terminal's exit when
         // it happened to the session currently on screen. A background shell dying just sits in
         // its entry until the user next opens it, and is then replaced with a fresh process.
-        if (entries[currentKey]?.session === session) {
-            _exited.value = true
-        } else if (entries.values.any { it.session === session }) {
-            _generation.value += 1
+        synchronized(lock) {
+            if (entries[currentKey]?.session === session) {
+                _exited.value = true
+            } else if (entries.values.any { it.session === session }) {
+                _generation.value += 1
+            }
         }
     }
 }

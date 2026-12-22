@@ -262,7 +262,7 @@ dependencies {
     // Android 17 runtime where VMRuntime.setHiddenApiExemptions is no longer reachable.
     implementation("org.lsposed.hiddenapibypass:hiddenapibypass:6.2")
 
-    // Google AI Edge LiteRT-LM: on-device Gemma 4 / .litertlm / .task runtime for Local Models
+    // Google AI Edge LiteRT-LM: on-device .litertlm runtime for Local Models
     // (Apache-2.0). 0.11.0 is the newest release built with Kotlin metadata compatible with this
     // project's Kotlin 2.2.x compiler; it ships 16 KB-aligned ARM64 JNI libraries.
     implementation("com.google.ai.edge.litertlm:litertlm-android:0.11.0")

@@ -19,7 +19,7 @@ shellforge_enable_software_gl() {
 shellforge_prepare_java() {
   export _JAVA_AWT_WM_NONREPARENTING=1
   local existing="${JAVA_TOOL_OPTIONS:-}" option
-  for option in -Dsun.java2d.xrender=false -Djava.awt.headless=false; do
+  for option in -Dsun.java2d.xrender=false -Djava.awt.headless=false -Djava.net.preferIPv4Stack=true; do
     case " $existing " in
       *" $option "*) ;;
       *)
@@ -138,11 +138,14 @@ shellforge_start_openbox() {
 shellforge_log_header() {
   {
     printf '\n--- %s %s ---\n' "$(date -Is 2>/dev/null || date)" "$bin"
-    printf -- '--- launch: mode=%s software=%s display=%s ---\n' "$launch_mode" "$software" "$DISPLAY"
+    printf -- '--- launch: mode=%s software=%s java=%s display=%s ---\n' "$launch_mode" "$software" "${java_mode:-0}" "$DISPLAY"
     printf -- '--- env: DISPLAY=%s LIBGL_ALWAYS_SOFTWARE=%s ALSA_CONFIG_PATH=%s DBUS_SESSION_BUS_ADDRESS=%s PULSE_SERVER=%s SDL_AUDIODRIVER=%s AUDACITY_MODULES_PATH=%s ---\n' \
       "${DISPLAY-}" "${LIBGL_ALWAYS_SOFTWARE-}" "${ALSA_CONFIG_PATH-}" "${DBUS_SESSION_BUS_ADDRESS-}" "${PULSE_SERVER-}" "${SDL_AUDIODRIVER-}" "${AUDACITY_MODULES_PATH-}"
     printf -- '--- env: XLIB_SKIP_ARGB_VISUALS=%s GDK_DISABLE=%s GDK_GL=%s GSK_RENDERER=%s GDK_BACKEND=%s QT_QPA_PLATFORM=%s QT_X11_NO_MITSHM=%s NO_AT_BRIDGE=%s LIBGL_DRI3_DISABLE=%s ---\n' \
       "${XLIB_SKIP_ARGB_VISUALS-}" "${GDK_DISABLE-}" "${GDK_GL-}" "${GSK_RENDERER-}" "${GDK_BACKEND-}" "${QT_QPA_PLATFORM-}" "${QT_X11_NO_MITSHM-}" "${NO_AT_BRIDGE-}" "${LIBGL_DRI3_DISABLE-}"
+    printf -- '--- env: _JAVA_AWT_WM_NONREPARENTING=%s JAVA_TOOL_OPTIONS=%s SHELLFORGE_JAVA_SWING=%s GALLIUM_DRIVER=%s VTEST_SOCKET_NAME=%s ---\n' \
+      "${_JAVA_AWT_WM_NONREPARENTING-}" "${JAVA_TOOL_OPTIONS-}" "${SHELLFORGE_JAVA_SWING-}" "${GALLIUM_DRIVER-}" "${VTEST_SOCKET_NAME-}"
+    printf -- '--- gl: virgl_fallback=%s reason=%s ---\n' "${SHELLFORGE_VIRGL_FALLBACK:-0}" "${SHELLFORGE_VIRGL_FALLBACK_REASON-}"
     printf -- '--- command: %s %s ---\n' "$bin" "${args[*]-}"
   } >>"$APP_LOG" 2>/dev/null || true
 }

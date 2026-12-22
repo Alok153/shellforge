@@ -26,6 +26,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -46,6 +47,8 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.termfold.app.R
@@ -77,6 +80,7 @@ fun FoldersScreen(
     onOpenUniversal: () -> Unit = {},
     onRestartUniversal: () -> Unit = {},
     universalRunning: Boolean = false,
+    universalRestarting: Boolean = false,
     modifier: Modifier = Modifier,
     useGrid: Boolean = false,
 ) {
@@ -159,6 +163,7 @@ fun FoldersScreen(
 
         UniversalShellCard(
             running = universalRunning,
+            restarting = universalRestarting,
             onOpen = onOpenUniversal,
             onRestart = onRestartUniversal,
             modifier = Modifier.padding(horizontal = if (useGrid) 30.dp else 16.dp),
@@ -206,6 +211,7 @@ fun FoldersScreen(
 @Composable
 private fun UniversalShellCard(
     running: Boolean,
+    restarting: Boolean,
     onOpen: () -> Unit,
     onRestart: () -> Unit,
     modifier: Modifier = Modifier,
@@ -281,19 +287,33 @@ private fun UniversalShellCard(
             maxLines = 1,
             modifier = Modifier.padding(horizontal = 4.dp),
         )
-        Box(
-            modifier = Modifier
-                .size(36.dp)
-                .clip(RoundedCornerShape(10.dp))
-                .clickable(onClick = onRestart),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(
-                imageVector = TermFoldIcons.Refresh,
-                contentDescription = "Restart Universal Shell",
-                tint = Palette.TextDim,
-                modifier = Modifier.size(18.dp),
-            )
+        if (running) {
+            Box(
+                modifier = Modifier
+                    .size(36.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .clickable(enabled = !restarting, onClick = onRestart),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (restarting) {
+                    CircularProgressIndicator(
+                        modifier = Modifier
+                            .size(16.dp)
+                            .semantics { contentDescription = "Restart Universal Shell" },
+                        strokeWidth = 2.dp,
+                        color = Palette.Accent,
+                    )
+                } else {
+                    Icon(
+                        imageVector = TermFoldIcons.Refresh,
+                        contentDescription = "Restart Universal Shell",
+                        tint = Palette.TextDim,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+            }
+        } else {
+            Spacer(Modifier.size(36.dp))
         }
     }
 }

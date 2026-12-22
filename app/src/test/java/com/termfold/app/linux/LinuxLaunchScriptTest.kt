@@ -1,6 +1,7 @@
 package com.termfold.app.linux
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
@@ -38,8 +39,12 @@ class LinuxLaunchScriptTest {
             "GDK_BACKEND=x11",
             "_JAVA_AWT_WM_NONREPARENTING=1",
             "JAVA_TOOL_OPTIONS",
+            "_JAVA_AWT_WM_NONREPARENTING=%s",
+            "JAVA_TOOL_OPTIONS=%s",
+            "SHELLFORGE_JAVA_SWING=",
             "-Dsun.java2d.xrender=false",
             "-Djava.awt.headless=false",
+            "-Djava.net.preferIPv4Stack=true",
             "-extension MIT-SHM",
             "Xtigervnc -help",
             "MIT-SHM",
@@ -83,6 +88,9 @@ class LinuxLaunchScriptTest {
             "DBUS_SESSION_BUS_ADDRESS",
             "shellforge_log_header",
             "shellforge_log_exit",
+            "virgl_fallback=1 reason=",
+            "SHELLFORGE_VIRGL_FALLBACK",
+            "probe_failed_",
             "exit_code=%s",
             "signal=%s",
             "trap cleanup EXIT",
@@ -97,6 +105,24 @@ class LinuxLaunchScriptTest {
         assertTrue(
             !script.contains("if [ \"\$accel\" = software ]; then\n  shellforge_enable_software_gl"),
         )
+    }
+
+    @Test
+    fun `virgl success does not leak software rendering and genuine fallback logs explicitly`() {
+        val script = assembled()
+        // Probe command may force virpipe locally, but a successful probe must not export
+        // LIBGL_ALWAYS_SOFTWARE=1 for the app.
+        assertTrue(script.contains("if LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=virpipe VTEST_SOCKET_NAME=\"\$dir/gpu\" timeout 5"))
+        assertTrue(script.contains("export GALLIUM_DRIVER=virpipe VTEST_SOCKET_NAME=\"\$dir/gpu\""))
+        assertFalse(script.contains("export LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=virpipe"))
+        // Fallback branch enables llvmpipe/software GL and logs the reason.
+        val fallback = script.substringAfter("probe_status=\$?").substringBefore("else\n  accel=software")
+        assertTrue(fallback.contains("virgl_fallback=1"))
+        assertTrue(fallback.contains("virgl_fallback_reason=\"probe_failed_\$probe_status\""))
+        assertTrue(fallback.contains("shellforge_enable_software_gl"))
+        // Header prints the Java compatibility env and thread-dump-relevant fields.
+        assertTrue(script.contains("--- env: _JAVA_AWT_WM_NONREPARENTING=%s JAVA_TOOL_OPTIONS=%s"))
+        assertTrue(script.contains("--- gl: virgl_fallback=%s reason=%s ---"))
     }
 
     @Test

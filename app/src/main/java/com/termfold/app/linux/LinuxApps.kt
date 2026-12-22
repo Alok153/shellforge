@@ -115,6 +115,38 @@ internal object LinuxApps {
         displayPrefs(c).edit().putBoolean("software-" + app.id, enabled).apply()
     }
 
+    /** Per-app "Java / Swing mode" toggle, auto-detected for Arduino and known Java desktop apps. */
+    fun javaMode(c: Context, app: LinuxApp, executable: String = app.bin): Boolean {
+        val prefs = displayPrefs(c)
+        val key = "java-swing-" + app.id
+        if (prefs.contains(key)) return prefs.getBoolean(key, false)
+        return LinuxLaunchEnvironment.autoJavaSwing(executable) ||
+            LinuxLaunchEnvironment.autoJavaSwing(app.bin) ||
+            LinuxLaunchEnvironment.autoJavaSwing(app.command)
+    }
+
+    fun setJavaMode(c: Context, app: LinuxApp, enabled: Boolean) {
+        displayPrefs(c).edit().putBoolean("java-swing-" + app.id, enabled).apply()
+    }
+
+    /** Sends SIGQUIT to the guest's child `java` process via the X11 log viewer action. */
+    fun dumpThreadStack(c: Context, app: LinuxApp): String {
+        runCatching {
+            val log = logFile(c, app)
+            log.parentFile?.mkdirs()
+            log.appendText("\n--- requesting Java thread dump (kill -QUIT) ---\n")
+        }
+        val (code, output) = com.termfold.app.shell.GuestProcess.run(
+            c,
+            LinuxThreadDump.command(app.command),
+            timeoutSeconds = 12,
+        )
+        return output.lineSequence()
+            .map { it.trim() }
+            .lastOrNull { it.isNotBlank() }
+            ?: if (code == 0) "Sent kill -QUIT to the child java process" else "Could not dump Java thread stack (exit $code)"
+    }
+
     fun logFile(c: Context, app: LinuxApp): File =
         LinuxLaunchEnvironment.hostLog(com.termfold.app.shell.ShellPaths.rootfsDir(c), app.bin)
 

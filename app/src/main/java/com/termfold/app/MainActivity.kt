@@ -69,6 +69,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -78,6 +79,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.termfold.app.core.AppViewModel
 import com.termfold.app.core.SessionPreset
+import kotlinx.coroutines.launch
 import com.termfold.app.core.ShellState
 import com.termfold.app.shell.TerminalHost
 import com.termfold.app.shell.UniversalShell
@@ -246,22 +248,19 @@ private sealed interface OptionsTarget {
 
 /**
  * Restarts the standalone shell without leaving Projects. When it has never started (or was
- * already closed) this starts it in the background so the pinned card flips to Resume.
+ * already closed) this starts it in the background so the pinned card flips to Resume. The
+ * suspend call is guarded by [UniversalShell.restarts] (in-flight lock + debounce) and does all
+ * PTY teardown/replacement on an IO thread.
  */
-private fun restartUniversalShell(context: Context) {
-    val key = UniversalShell.key()
-    if (TerminalHost.sessionFor(key) != null) {
-        TerminalHost.restart(context, key)
-    } else {
-        UniversalShell.spec()?.let { TerminalHost.ensureStarted(context, key, it) }
-    }
-}
+internal suspend fun restartUniversalShell(context: Context): Boolean =
+    UniversalShell.restart(context)
 
 @Composable
 internal fun TermFoldRoot(viewModel: AppViewModel) {
     val data by viewModel.folders.collectAsStateWithLifecycle()
     val shell by viewModel.shell.collectAsStateWithLifecycle()
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
 
     var destination by remember { mutableStateOf<Destination>(Destination.Tabs) }
 
@@ -315,6 +314,7 @@ internal fun TermFoldRoot(viewModel: AppViewModel) {
     val universalSessions by UniversalShell.sessions.collectAsStateWithLifecycle()
     val hostGeneration by TerminalHost.generation.collectAsStateWithLifecycle()
     val universalRunning = remember(hostGeneration) { UniversalShell.running() }
+    val universalRestarting by UniversalShell.restarting.collectAsStateWithLifecycle()
     // Settings state lives above the tab content: the bottom bar swaps the whole screen, and the
     // catalogs, installed lists and scroll offsets must survive a trip to another tab.
     val settingsState = remember { SettingsUiState() }
@@ -591,8 +591,11 @@ internal fun TermFoldRoot(viewModel: AppViewModel) {
                                     onOpenUniversal = {
                                         destination = Destination.UniversalShell(UniversalShell.PRIMARY)
                                     },
-                                    onRestartUniversal = { restartUniversalShell(context) },
+                                    onRestartUniversal = {
+                                        scope.launch { restartUniversalShell(context) }
+                                    },
                                     universalRunning = universalRunning,
+                                    universalRestarting = universalRestarting,
                                 )
 
                                 NavTab.FILES -> FileManagerScreen(

@@ -34,7 +34,25 @@ internal object LinuxLaunchEnvironment {
     private val JAVA_SWING_FLAGS = listOf(
         "-Dsun.java2d.xrender=false",
         "-Djava.awt.headless=false",
+        "-Djava.net.preferIPv4Stack=true",
     )
+
+    /**
+     * Auto-detect common Java Swing/AWT desktop apps (notably `/usr/bin/arduino`) so their
+     * first launch works without the AWT splash blocking on X11. Users can still override the
+     * per-app "Java / Swing mode" toggle.
+     */
+    fun autoJavaSwing(bin: String): Boolean {
+        val path = bin.trim().lowercase(Locale.US)
+        if (path == "/usr/bin/arduino" || path == "/usr/lib/arduino/arduino") return true
+        val name = path.substringAfterLast('/')
+        if (name in setOf("java", "javaw", "processing", "processing-java", "arduino", "arduino-ide")) return true
+        return name in setOf(
+            "eclipse", "netbeans", "idea", "idea.sh", "studio.sh", "android-studio",
+            "bluej", "jedit", "freeplane", "jdownloader", "sqldeveloper", "spyder",
+            "matlab",
+        )
+    }
 
     /** Preserve whatever the user already set while adding the flags exactly once. */
     fun javaToolOptions(existing: String?): String {
@@ -57,6 +75,7 @@ internal object LinuxLaunchEnvironment {
         software: Boolean = false,
         pulseSocket: Boolean = false,
         javaToolOptions: String? = null,
+        javaSwing: Boolean = false,
     ): LinuxLaunchEnv {
         val scale = String.format(Locale.ROOT, "%.2f", dpi / 96.0)
         val log = logPath(app)
@@ -79,6 +98,7 @@ internal object LinuxLaunchEnvironment {
             "AUDACITY_MODULES_PATH" to "",
             "_JAVA_AWT_WM_NONREPARENTING" to "1",
             "JAVA_TOOL_OPTIONS" to javaToolOptions(javaToolOptions),
+            "SHELLFORGE_JAVA_SWING" to if (javaSwing) "1" else "0",
             "SHELLFORGE_APP_LOG" to log,
         )
         if (software) {

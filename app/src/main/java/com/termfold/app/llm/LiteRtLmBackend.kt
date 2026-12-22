@@ -22,7 +22,7 @@ import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Google AI Edge LiteRT-LM backend (`com.google.ai.edge.litertlm:litertlm-android`) for Gemma 4
- * `.litertlm` / `.task` packages. Auto/CPU/GPU/NPU backend selection maps to the library's
+ * `.litertlm` packages. Auto/CPU/GPU/NPU backend selection maps to the library's
  * `Backend.CPU`, `Backend.GPU` and `Backend.NPU` implementations; optional image attachments are
  * forwarded as `InputData.Image` for screenshot debugging with vision-capable models.
  */
@@ -213,7 +213,7 @@ class LiteRtLmBackend(
             contextMin = LiteRtConfigBuilder.MIN_CONTEXT,
             contextMax = LiteRtConfigBuilder.MAX_CONTEXT,
             note = buildString {
-                append("Gemma 4 .litertlm/.task · backend ${cfg?.backend?.label ?: "Auto"}")
+                append("LiteRT-LM .litertlm · backend ${cfg?.backend?.label ?: "Auto"}")
                 append(
                     if (vision) " · screenshot vision via InputData.Image (+mmproj)"
                     else " · text-only (enable +mmproj for screenshot vision)",

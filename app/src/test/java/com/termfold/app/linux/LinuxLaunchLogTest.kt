@@ -68,6 +68,20 @@ class LinuxLaunchLogTest {
     }
 
     @Test
+    fun `thread dump uses kill QUIT on the child java PID and quotes app path`() {
+        val command = LinuxThreadDump.command("/usr/bin/arduino")
+        assertTrue(command.contains("kill -QUIT"))
+        assertTrue(command.contains("/proc/[0-9]*/comm"))
+        assertTrue(command.contains("= \"java\""))
+        assertTrue(command.contains("app_bin='/usr/bin/arduino'"))
+        assertTrue(command.contains("app_name='arduino'"))
+        assertTrue(command.contains("No child java process found"))
+        // Single quotes in app names cannot break out of the generated shell command.
+        val quoted = LinuxThreadDump.shellQuote("a'b")
+        assertEquals("'a'\\''b'", quoted)
+    }
+
+    @Test
     fun `failure description includes exit code and graphics hint`() {
         val status = LaunchStatus(LaunchStatus.Kind.CLIENT_EXIT, exitCode = 139, elapsedMs = 700)
         val text = LinuxLaunchLog.describe("gimp", "libGL error: virgl failed\nsegmentation fault", status)

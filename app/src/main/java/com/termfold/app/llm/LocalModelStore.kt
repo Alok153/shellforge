@@ -159,7 +159,7 @@ class LocalModelStore(private val context: Context) {
     }
 
     /**
-     * Imports one SAF document as `.gguf`, `.litertlm` or `.task`. MNN model directories must be
+     * Imports one SAF document as `.gguf` or `.litertlm`. MNN model directories must be
      * imported with [importFolder] so `llm_config.json` and all weights stay together.
      */
     suspend fun importFile(uri: Uri, onProgress: (Float) -> Unit = {}): LocalModelEntry =
@@ -190,7 +190,7 @@ class LocalModelStore(private val context: Context) {
             displayName = displayName.substringAfterLast('/').substringAfterLast('\\')
             val engine = ModelFormatDetector.detectFile(displayName)
                 ?: throw IllegalArgumentException(
-                    "Unsupported model file “$displayName”. Import .gguf, .litertlm or .task, " +
+                    "Unsupported model file “$displayName”. Import .gguf or .litertlm, " +
                         "or a folder containing llm_config.json for MNN.",
                 )
             if (engine == EngineKind.MNN) {
@@ -269,7 +269,7 @@ class LocalModelStore(private val context: Context) {
             if (detected != EngineKind.MNN || !hasRootConfig) {
                 throw IllegalArgumentException(
                     "Folder “${tree.name ?: "model"}” is not an MNN model folder: it needs " +
-                        "llm_config.json at the top level. Import .gguf, .litertlm or .task files with Import file.",
+                        "llm_config.json at the top level. Import .gguf or .litertlm files with Import file.",
                 )
             }
             val importDir = File(modelsDir(context), "imported").apply { mkdirs() }
@@ -346,30 +346,52 @@ class LocalModelStore(private val context: Context) {
             engine = card.engine,
             storagePath = modelsDir(context),
         )
-        if (!preflight.canLoad) {
-            throw IllegalStateException(preflight.blockReason ?: "Not enough space or RAM for this model")
+        if (!preflight.canDownload) {
+            throw IllegalStateException(preflight.blockReason ?: "Not enough free storage for this model")
         }
         targetDir.mkdirs()
         val specs = ArrayList<CatalogFile>(variant.files.size + 1)
         specs += variant.files
         if (includeMmproj && variant.mmprojFile != null) specs += variant.mmprojFile
+        if (specs.any { it.relativePath.endsWith(".task", ignoreCase = true) }) {
+            throw IllegalArgumentException(
+                "Legacy .task models are not supported. Use a .litertlm package instead.",
+            )
+        }
 
         var completed = 0L
-        val alreadyComplete = specs.sumOf { spec ->
-            val f = File(targetDir, spec.relativePath)
-            if (f.isFile && spec.sizeBytes > 0 && f.length() == spec.sizeBytes) spec.sizeBytes else 0L
-        }
-        completed = alreadyComplete
-        if (total > 0) onProgress((completed.toFloat() / total).coerceIn(0f, 1f))
+        if (total > 0) onProgress(0f)
 
         for (spec in specs) {
             currentCoroutineContext().ensureActive()
             val target = File(targetDir, spec.relativePath)
+            check(target.canonicalPath.startsWith(targetDir.canonicalPath + File.separator)) {
+                "Unsafe model file path: ${spec.relativePath}"
+            }
             if (target.isFile && spec.sizeBytes > 0 && target.length() == spec.sizeBytes) {
+                completed += target.length()
+                if (total > 0) onProgress((completed.toFloat() / total).coerceIn(0f, 1f))
                 continue
             }
             val tmp = File(target.parentFile, target.name + ".part")
             target.parentFile?.mkdirs()
+            // Reuse a partial `.part` from an interrupted download via HTTP Range so large MNN
+            // weights and LiteRT packages resume instead of restarting from zero.
+            var existingPart = if (tmp.isFile && tmp.length() > 0L) tmp.length() else 0L
+            if (spec.sizeBytes > 0 && existingPart > spec.sizeBytes) {
+                tmp.delete()
+                existingPart = 0L
+            }
+            if (spec.sizeBytes > 0 && existingPart == spec.sizeBytes) {
+                if (target.exists()) target.delete()
+                if (!tmp.renameTo(target)) {
+                    tmp.copyTo(target, overwrite = true)
+                    tmp.delete()
+                }
+                completed += target.length()
+                if (total > 0) onProgress((completed.toFloat() / total).coerceIn(0f, 1f))
+                continue
+            }
             var conn: HttpURLConnection? = null
             try {
                 val url = URL(spec.url)
@@ -379,15 +401,21 @@ class LocalModelStore(private val context: Context) {
                     instanceFollowRedirects = true
                     setRequestProperty("User-Agent", "ShellForge/2.8 local-models")
                     setRequestProperty("Accept", "*/*")
+                    if (existingPart > 0L) setRequestProperty("Range", "bytes=$existingPart-")
                 }
                 val code = conn.responseCode
                 if (code !in 200..299) {
                     throw IOException("HTTP $code while downloading ${spec.relativePath}")
                 }
+                val append = code == 206 && existingPart > 0L
+                val startBytes = if (append) existingPart else 0L
                 conn.inputStream.use { input ->
-                    FileOutputStream(tmp).use { out ->
+                    FileOutputStream(tmp, append).use { out ->
                         val buf = ByteArray(256 * 1024)
-                        var fileBytes = 0L
+                        var fileBytes = startBytes
+                        if (total > 0 && startBytes > 0L) {
+                            onProgress(((completed + startBytes).toFloat() / total).coerceIn(0f, 1f))
+                        }
                         while (true) {
                             currentCoroutineContext().ensureActive()
                             val n = input.read(buf)
@@ -397,9 +425,10 @@ class LocalModelStore(private val context: Context) {
                             val progressBytes = completed + fileBytes
                             if (total > 0) onProgress((progressBytes.toFloat() / total).coerceIn(0f, 1f))
                         }
-                        if (spec.sizeBytes > 0 && fileBytes != spec.sizeBytes) {
+                        if (code == 206) fileBytes = startBytes + (tmp.length() - startBytes)
+                        if (spec.sizeBytes > 0 && tmp.length() != spec.sizeBytes) {
                             throw IOException(
-                                "Downloaded ${spec.relativePath} is $fileBytes bytes; expected ${spec.sizeBytes}",
+                                "Downloaded ${spec.relativePath} is ${tmp.length()} bytes; expected ${spec.sizeBytes}",
                             )
                         }
                     }
@@ -409,9 +438,13 @@ class LocalModelStore(private val context: Context) {
                     tmp.copyTo(target, overwrite = true)
                     tmp.delete()
                 }
-                completed = (completed + target.length()).coerceAtMost(total)
+                completed += target.length()
             } catch (t: Throwable) {
-                tmp.delete()
+                // Keep the partial file on interruption/network errors so the next tap resumes;
+                // only discard it when the server explicitly served an unusable body.
+                if (tmp.isFile && tmp.length() > (if (spec.sizeBytes > 0) spec.sizeBytes else Long.MAX_VALUE)) {
+                    tmp.delete()
+                }
                 throw t
             } finally {
                 conn?.disconnect()

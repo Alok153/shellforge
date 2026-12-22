@@ -102,6 +102,9 @@ class LinuxWindowActivity : ComponentActivity() {
                         return@TermFoldTheme
                     }
                     val software = remember(app.id) { LinuxApps.software(this@LinuxWindowActivity, app) }
+                    val javaSwing = remember(app.id, entry.executable) {
+                        LinuxApps.javaMode(this@LinuxWindowActivity, app, entry.executable)
+                    }
                     var pointer by remember { mutableStateOf(false) }
                     val scaleKey = "scale-" + app.id
                     val mobileKey = "mobile-sites-" + app.id
@@ -164,7 +167,7 @@ class LinuxWindowActivity : ComponentActivity() {
                                 val safe = WindowInsets.systemBars.union(WindowInsets.displayCutout)
                                 val overlap = (WindowInsets.ime.getBottom(density) - safe.getBottom(density)).coerceAtLeast(0)
                                 AndroidView(factory={
-                                    Desktop(this@LinuxWindowActivity,entry,when { firefoxMode==true -> "firefox"; electron==true -> "electron"; else -> "standard" },scalePercent,mobileSites,software,pointer,
+                                    Desktop(this@LinuxWindowActivity,entry,when { firefoxMode==true -> "firefox"; electron==true -> "electron"; else -> "standard" },scalePercent,mobileSites,software,javaSwing,pointer,
                                         onFailure={ f -> if (failure == null) failure=f; status="" },
                                         onRecovered={ if (failure?.status?.kind == LaunchStatus.Kind.NO_WINDOW) failure=null },
                                         status={ status=it }).also { display=it }
@@ -214,7 +217,7 @@ class LinuxWindowActivity : ComponentActivity() {
 }
 
 private class Desktop(val host: LinuxWindowActivity, val entry: DesktopEntry, val launchMode: String, private val scalePercent: Int,
-    private val mobileSites: Boolean, private val software: Boolean, @Volatile private var pointerVisible: Boolean,
+    private val mobileSites: Boolean, private val software: Boolean, private val javaSwing: Boolean, @Volatile private var pointerVisible: Boolean,
     val onFailure: (LaunchFailure)->Unit, val onRecovered: ()->Unit, val status: (String)->Unit) : android.widget.FrameLayout(host) {
     private val socket = LocalSocket()
     private val frames = LocalSocket()
@@ -329,11 +332,13 @@ private class Desktop(val host: LinuxWindowActivity, val entry: DesktopEntry, va
                 software = software,
                 pulseSocket = LinuxApps.hasPulseSocket(context),
                 javaToolOptions = existingJavaOptions,
+                javaSwing = javaSwing,
             )
             val p=LinuxApps.process(context,"termfold-display.sh",number,guest,geometry,entry.executable,
                 dpi.toString(), launchMode, fps.toString(),
                 if (mobileSites) android.os.Build.VERSION.RELEASE.substringBefore('.').toIntOrNull()?.toString() ?: "10" else "",
                 if (software) "1" else "0", launchEnv.logPath,
+                if (javaSwing) "1" else "0",
                 extraEnv = launchEnv.values)
             process=p
             if (closed) { p.outputStream.close(); return@coroutineScope }

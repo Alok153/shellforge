@@ -38,9 +38,10 @@ class LinuxLaunchEnvironmentTest {
         assertEquals("/root/.shellforge/logs/apps/firefox-esr.log", env["SHELLFORGE_APP_LOG"])
         assertEquals("1", env["_JAVA_AWT_WM_NONREPARENTING"])
         assertEquals(
-            "-Dsun.java2d.xrender=false -Djava.awt.headless=false",
+            "-Dsun.java2d.xrender=false -Djava.awt.headless=false -Djava.net.preferIPv4Stack=true",
             env["JAVA_TOOL_OPTIONS"],
         )
+        assertEquals("0", env["SHELLFORGE_JAVA_SWING"])
         assertFalse(env.containsKey("GALLIUM_DRIVER"))
         assertFalse(env.containsKey("MESA_LOADER_DRIVER_OVERRIDE"))
         assertFalse(env.containsKey("GDK_DISABLE"))
@@ -75,7 +76,7 @@ class LinuxLaunchEnvironmentTest {
     fun `existing java tool options are preserved and flags are not duplicated`() {
         val once = LinuxLaunchEnvironment.javaToolOptions("-Xmx2g -Dfoo=bar")
         assertEquals(
-            "-Xmx2g -Dfoo=bar -Dsun.java2d.xrender=false -Djava.awt.headless=false",
+            "-Xmx2g -Dfoo=bar -Dsun.java2d.xrender=false -Djava.awt.headless=false -Djava.net.preferIPv4Stack=true",
             once,
         )
         val twice = LinuxLaunchEnvironment.javaToolOptions(once)
@@ -89,6 +90,40 @@ class LinuxLaunchEnvironmentTest {
         ).values
         assertEquals(once, env["JAVA_TOOL_OPTIONS"])
         assertEquals("1", env["_JAVA_AWT_WM_NONREPARENTING"])
+    }
+
+    @Test
+    fun `software off keeps libgl unset and java swing flags explicit`() {
+        val gpuEnv = LinuxLaunchEnvironment.graphical(
+            display = "11",
+            auth = "/root/tf-11/auth",
+            dpi = 96,
+            app = "/usr/bin/arduino",
+            software = false,
+            javaSwing = true,
+        ).values
+        assertFalse(gpuEnv.containsKey("LIBGL_ALWAYS_SOFTWARE"))
+        assertFalse(gpuEnv.containsKey("GALLIUM_DRIVER"))
+        assertFalse(gpuEnv.containsKey("MESA_LOADER_DRIVER_OVERRIDE"))
+        assertEquals("1", gpuEnv["_JAVA_AWT_WM_NONREPARENTING"])
+        assertEquals("1", gpuEnv["SHELLFORGE_JAVA_SWING"])
+        assertTrue(gpuEnv["JAVA_TOOL_OPTIONS"]!!.contains("-Djava.net.preferIPv4Stack=true"))
+        assertTrue(gpuEnv["JAVA_TOOL_OPTIONS"]!!.contains("-Dsun.java2d.xrender=false"))
+        assertTrue(gpuEnv["JAVA_TOOL_OPTIONS"]!!.contains("-Djava.awt.headless=false"))
+        val merged = LinuxLaunchEnvironment.javaToolOptions("-Djava.net.preferIPv4Stack=true -Xmx1g")
+        assertEquals(1, Regex("-Djava.net.preferIPv4Stack=true").findAll(merged).count())
+    }
+
+    @Test
+    fun `auto detects arduino and java desktop apps without flagging native apps`() {
+        assertTrue(LinuxLaunchEnvironment.autoJavaSwing("/usr/bin/arduino"))
+        assertTrue(LinuxLaunchEnvironment.autoJavaSwing("arduino"))
+        assertTrue(LinuxLaunchEnvironment.autoJavaSwing("/usr/bin/java"))
+        assertTrue(LinuxLaunchEnvironment.autoJavaSwing("/usr/bin/eclipse"))
+        assertTrue(LinuxLaunchEnvironment.autoJavaSwing("/usr/bin/processing"))
+        assertFalse(LinuxLaunchEnvironment.autoJavaSwing("/usr/bin/firefox-esr"))
+        assertFalse(LinuxLaunchEnvironment.autoJavaSwing("/usr/bin/gimp"))
+        assertFalse(LinuxLaunchEnvironment.autoJavaSwing("/usr/bin/inkscape"))
     }
 
     @Test

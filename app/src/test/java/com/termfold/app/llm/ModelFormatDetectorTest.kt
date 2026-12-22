@@ -13,7 +13,8 @@ class ModelFormatDetectorTest {
         assertEquals(EngineKind.LLAMA_CPP, ModelFormatDetector.detectFile("qwen2.5-coder-1.5b-q4_k_m.gguf"))
         assertEquals(EngineKind.LLAMA_CPP, ModelFormatDetector.detectFile("/storage/emulated/0/Models/GEMMA.GGUF"))
         assertEquals(EngineKind.LITERT_LM, ModelFormatDetector.detectFile("gemma-4-E2B-it.litertlm"))
-        assertEquals(EngineKind.LITERT_LM, ModelFormatDetector.detectFile("gemma-4-E2B-it.task"))
+        assertNull(ModelFormatDetector.detectFile("gemma-4-E2B-it.task"))
+        assertNull(ModelFormatDetector.detectFile("legacy-task.TASK"))
         assertEquals(EngineKind.MNN, ModelFormatDetector.detectFile("qwen.mnn"))
         assertNull(ModelFormatDetector.detectFile("README.md"))
         assertNull(ModelFormatDetector.detectFile("mmproj-f16.bin"))
@@ -53,7 +54,7 @@ class ModelFormatDetectorTest {
     fun `describe names each format and engine`() {
         assertTrue(ModelFormatDetector.describe(EngineKind.LLAMA_CPP).contains(".gguf"))
         assertTrue(ModelFormatDetector.describe(EngineKind.LITERT_LM).contains(".litertlm"))
-        assertTrue(ModelFormatDetector.describe(EngineKind.LITERT_LM).contains(".task"))
+        assertTrue(!ModelFormatDetector.describe(EngineKind.LITERT_LM).contains(".task"))
         assertTrue(ModelFormatDetector.describe(EngineKind.MNN).contains("llm_config.json"))
     }
 
@@ -83,7 +84,7 @@ class ModelFormatDetectorTest {
                     EngineKind.LITERT_LM -> assertTrue(
                         "${card.id}/${variant.id} litert",
                         variant.files.all {
-                            it.relativePath.endsWith(".litertlm") || it.relativePath.endsWith(".task")
+                            it.relativePath.endsWith(".litertlm")
                         },
                     )
                     EngineKind.MNN -> assertTrue(

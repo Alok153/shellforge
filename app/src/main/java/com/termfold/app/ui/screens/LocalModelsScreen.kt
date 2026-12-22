@@ -60,6 +60,7 @@ import com.termfold.app.core.SessionKind
 import com.termfold.app.llm.BackendPreference
 import com.termfold.app.llm.EngineKind
 import com.termfold.app.llm.EngineStatus
+import com.termfold.app.llm.HuggingFaceCatalog
 import com.termfold.app.llm.LoadConfig
 import com.termfold.app.llm.LocalEngineBackend
 import com.termfold.app.llm.LocalLlmClient
@@ -80,6 +81,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.text.SimpleDateFormat
+import java.util.Date
 import java.util.Locale
 import kotlin.math.roundToInt
 
@@ -344,6 +347,34 @@ fun LocalModelsScreen(
     var tokenText by rememberSaveable { mutableStateOf("") }
     var serverMessage by remember { mutableStateOf<String?>(null) }
     var serverError by remember { mutableStateOf<String?>(null) }
+    var searchQuery by rememberSaveable { mutableStateOf("") }
+    var liveModels by remember { mutableStateOf<List<LocalModelCatalogEntry>>(emptyList()) }
+    var liveLoading by remember { mutableStateOf(false) }
+    var liveProgress by remember { mutableStateOf(0f) }
+    var liveError by remember { mutableStateOf<String?>(null) }
+    var liveUpdatedAt by remember { mutableStateOf(0L) }
+    var liveFromCache by remember { mutableStateOf(false) }
+
+    fun refreshLiveModels() {
+        if (liveLoading) return
+        liveLoading = true
+        liveProgress = 0f
+        liveError = null
+        scope.launch {
+            try {
+                val result = HuggingFaceCatalog.sync(app) { progress ->
+                    scope.launch { liveProgress = progress.coerceIn(0f, 1f) }
+                }
+                liveModels = result
+                liveUpdatedAt = System.currentTimeMillis()
+                liveFromCache = false
+            } catch (t: Throwable) {
+                liveError = t.message ?: t.javaClass.simpleName
+            } finally {
+                liveLoading = false
+            }
+        }
+    }
 
     fun applySnapshot(snapshot: LocalModelsSnapshot) {
         entries = snapshot.entries
@@ -360,6 +391,17 @@ fun LocalModelsScreen(
             runCatching { applySnapshot(readSnapshot(context)) }
             delay(1000)
         }
+    }
+    LaunchedEffect(Unit) {
+        val cached = withContext(Dispatchers.IO) {
+            HuggingFaceCatalog.loadCache(HuggingFaceCatalog.cacheFile(app))
+        }
+        if (liveModels.isEmpty() && cached.entries.isNotEmpty()) {
+            liveModels = cached.entries
+            liveUpdatedAt = cached.updatedAt
+            liveFromCache = true
+        }
+        if (cached.entries.isEmpty()) refreshLiveModels()
     }
     LaunchedEffect(status.isLoaded) {
         if (status.isLoaded) {
@@ -638,6 +680,89 @@ fun LocalModelsScreen(
 
             item { Spacer(Modifier.height(12.dp)) }
 
+            // ---- Search and live Hugging Face sync
+            item {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedTextField(
+                        value = searchQuery,
+                        onValueChange = { searchQuery = it.take(80) },
+                        modifier = Modifier.weight(1f),
+                        singleLine = true,
+                        placeholder = {
+                            Text(
+                                text = stringResource(R.string.local_models_search_hint),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = Palette.TextFaint,
+                            )
+                        },
+                        textStyle = MaterialTheme.typography.bodySmall,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Ascii),
+                        shape = RoundedCornerShape(11.dp),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = Palette.Accent,
+                            unfocusedBorderColor = Palette.Border,
+                            focusedContainerColor = Palette.Field,
+                            unfocusedContainerColor = Palette.Field,
+                            focusedTextColor = Palette.Text,
+                            unfocusedTextColor = Palette.Text,
+                            cursorColor = Palette.Accent,
+                        ),
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    if (liveLoading) {
+                        CircularProgressIndicator(
+                            Modifier.size(15.dp),
+                            strokeWidth = 2.dp,
+                            color = Palette.Accent,
+                        )
+                        Spacer(Modifier.width(6.dp))
+                    }
+                    PillButton(
+                        label = if (liveLoading) {
+                            stringResource(
+                                R.string.local_models_refreshing,
+                                (liveProgress * 100).roundToInt().coerceIn(0, 100),
+                            )
+                        } else {
+                            stringResource(R.string.local_models_refresh)
+                        },
+                        enabled = !liveLoading,
+                        onClick = { refreshLiveModels() },
+                    )
+                }
+            }
+            item { Spacer(Modifier.height(5.dp)) }
+            item {
+                val stamp = if (liveUpdatedAt > 0L) {
+                    SimpleDateFormat("MMM d, HH:mm", Locale.getDefault()).format(Date(liveUpdatedAt))
+                } else {
+                    ""
+                }
+                Text(
+                    text = when {
+                        liveUpdatedAt > 0L && liveFromCache ->
+                            stringResource(R.string.local_models_live_cached, stamp, liveModels.size)
+                        liveUpdatedAt > 0L ->
+                            stringResource(R.string.local_models_live_updated, stamp, liveModels.size)
+                        else -> stringResource(R.string.local_models_live_subtitle)
+                    },
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                    color = Palette.TextFaint,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            liveError?.let { liveErr ->
+                item {
+                    Spacer(Modifier.height(4.dp))
+                    NoticeLine(
+                        stringResource(R.string.local_models_live_error, liveErr),
+                        Palette.Pink,
+                    )
+                }
+            }
+            item { Spacer(Modifier.height(8.dp)) }
+
             // ---- Engine / source filters
             item {
                 Row(
@@ -675,48 +800,75 @@ fun LocalModelsScreen(
             }
             item { Spacer(Modifier.height(10.dp)) }
 
+            val query = searchQuery.trim().lowercase(Locale.ROOT)
+            fun matchesQuery(text: String): Boolean =
+                query.isEmpty() || text.lowercase(Locale.ROOT).contains(query)
+            fun entryMatches(entry: LocalModelEntry): Boolean = matchesQuery(
+                listOf(entry.name, entry.path, entry.engine.displayName, entry.variantLabel).joinToString(" "),
+            )
+            fun cardMatches(card: LocalModelCatalogEntry): Boolean = matchesQuery(
+                listOf(
+                    card.name,
+                    card.family,
+                    card.summary,
+                    card.sourceUrl,
+                    card.engine.displayName,
+                    card.tags.joinToString(" "),
+                ).joinToString(" "),
+            )
+            fun engineMatches(card: LocalModelCatalogEntry): Boolean = when (filter) {
+                "llama" -> card.engine == EngineKind.LLAMA_CPP
+                "litert" -> card.engine == EngineKind.LITERT_LM
+                "mnn" -> card.engine == EngineKind.MNN
+                else -> true
+            }
+            val curatedUrls = LocalModelsCatalog.models.map { it.sourceUrl.trimEnd('/') }.toSet()
+
             if (filter == "imported") {
-                val imported = entries.filter { it.isImported }
-                if (imported.isEmpty()) {
-                    item { NoticeLine(stringResource(R.string.local_models_no_imported), Palette.TextDim) }
-                } else {
-                    item {
-                        Text(
-                            text = stringResource(R.string.local_models_imported_section),
-                            style = MaterialTheme.typography.labelLarge,
-                            color = Palette.TextDim,
-                            modifier = Modifier.padding(bottom = 6.dp),
-                        )
+                val importedAll = entries.filter { it.isImported }
+                val imported = importedAll.filter(::entryMatches)
+                when {
+                    importedAll.isEmpty() -> item {
+                        NoticeLine(stringResource(R.string.local_models_no_imported), Palette.TextDim)
                     }
-                    items(imported.size, key = { "imported:${imported[it].id}" }) { index ->
-                        val entry = imported[index]
-                        ImportedModelCard(
-                            entry = entry,
-                            status = status,
-                            onLoad = {
-                                val cfg = entry.toLoadConfig(
-                                    cacheDir = if (entry.engine == EngineKind.LITERT_LM) {
-                                        java.io.File(app.cacheDir, "litertlm").apply { mkdirs() }.absolutePath
-                                    } else {
-                                        null
-                                    },
-                                )
-                                loadConfig(entry, cfg)
-                            },
-                            onUnload = { unloadActive() },
-                            onDelete = { pendingDelete = entry },
-                        )
-                        Spacer(Modifier.height(8.dp))
+                    imported.isEmpty() -> item {
+                        NoticeLine(stringResource(R.string.local_models_no_filter), Palette.TextDim)
+                    }
+                    else -> {
+                        item {
+                            Text(
+                                text = stringResource(R.string.local_models_imported_section),
+                                style = MaterialTheme.typography.labelLarge,
+                                color = Palette.TextDim,
+                                modifier = Modifier.padding(bottom = 6.dp),
+                            )
+                        }
+                        items(imported.size, key = { "imported:${imported[it].id}" }) { index ->
+                            val entry = imported[index]
+                            ImportedModelCard(
+                                entry = entry,
+                                status = status,
+                                onLoad = {
+                                    val cfg = entry.toLoadConfig(
+                                        cacheDir = if (entry.engine == EngineKind.LITERT_LM) {
+                                            java.io.File(app.cacheDir, "litertlm").apply { mkdirs() }.absolutePath
+                                        } else {
+                                            null
+                                        },
+                                    )
+                                    loadConfig(entry, cfg)
+                                },
+                                onUnload = { unloadActive() },
+                                onDelete = { pendingDelete = entry },
+                            )
+                            Spacer(Modifier.height(8.dp))
+                        }
                     }
                 }
             } else {
-                val curated = LocalModelsCatalog.models.filter { card ->
-                    when (filter) {
-                        "llama" -> card.engine == EngineKind.LLAMA_CPP
-                        "litert" -> card.engine == EngineKind.LITERT_LM
-                        "mnn" -> card.engine == EngineKind.MNN
-                        else -> true
-                    }
+                val curated = LocalModelsCatalog.models.filter { engineMatches(it) && cardMatches(it) }
+                val live = liveModels.filter {
+                    engineMatches(it) && cardMatches(it) && it.sourceUrl.trimEnd('/') !in curatedUrls
                 }
                 item {
                     Text(
@@ -738,11 +890,11 @@ fun LocalModelsScreen(
                             availableRamBytes = availableRamBytes,
                             availableStorageBytes = availableStorageBytes,
                             totalRamBytes = totalRamBytes,
-                            downloadProgress = { card, variant ->
-                                downloadProgress["${card.id}:${variant.id}"]
+                            downloadProgress = { c, variant ->
+                                downloadProgress["${c.id}:${variant.id}"]
                             },
-                            downloadError = { card, variant ->
-                                downloadErrors["${card.id}:${variant.id}"]
+                            downloadError = { c, variant ->
+                                downloadErrors["${c.id}:${variant.id}"]
                             },
                             onDownload = { c, variant, includeVision ->
                                 downloadVariants(c, variant, includeVision)
@@ -770,7 +922,101 @@ fun LocalModelsScreen(
                         Spacer(Modifier.height(9.dp))
                     }
                 }
-                val imported = entries.filter { it.isImported }
+
+                // Live Hugging Face models that are not already covered by a curated card.
+                item { Spacer(Modifier.height(2.dp)) }
+                item {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = stringResource(R.string.local_models_live_title),
+                            style = MaterialTheme.typography.labelLarge,
+                            color = Palette.TextDim,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Text(
+                            text = if (liveLoading) {
+                                stringResource(R.string.local_models_refreshing, (liveProgress * 100).roundToInt())
+                            } else {
+                                "${live.size}"
+                            },
+                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = Mono, fontSize = 10.sp),
+                            color = Palette.TextFaint,
+                        )
+                    }
+                    Spacer(Modifier.height(6.dp))
+                }
+                when {
+                    live.isEmpty() && liveLoading -> item {
+                        Row(
+                            modifier = Modifier.padding(vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            CircularProgressIndicator(
+                                Modifier.size(15.dp),
+                                strokeWidth = 2.dp,
+                                color = Palette.Accent,
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = stringResource(
+                                    R.string.local_models_refreshing,
+                                    (liveProgress * 100).roundToInt().coerceIn(0, 100),
+                                ),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = Palette.TextDim,
+                            )
+                        }
+                    }
+                    live.isEmpty() -> item {
+                        NoticeLine(
+                            if (liveError != null) stringResource(R.string.local_models_live_none_match)
+                            else stringResource(R.string.local_models_live_empty),
+                            Palette.TextDim,
+                        )
+                    }
+                    else -> items(live.size, key = { "live:${live[it].id}:${live[it].variants.first().id}" }) { index ->
+                        val card = live[index]
+                        CuratedModelCard(
+                            card = card,
+                            entries = entries,
+                            status = status,
+                            availableRamBytes = availableRamBytes,
+                            availableStorageBytes = availableStorageBytes,
+                            totalRamBytes = totalRamBytes,
+                            downloadProgress = { c, variant ->
+                                downloadProgress["${c.id}:${variant.id}"]
+                            },
+                            downloadError = { c, variant ->
+                                downloadErrors["${c.id}:${variant.id}"]
+                            },
+                            onDownload = { c, variant, includeVision ->
+                                downloadVariants(c, variant, includeVision)
+                            },
+                            onLoad = { entry, c, includeVision, contextSize, backend, precision, nCpuMoe ->
+                                loadConfig(
+                                    entry,
+                                    entry.toLoadConfig(
+                                        contextSize = contextSize,
+                                        backend = backend,
+                                        precision = precision,
+                                        includeVision = includeVision,
+                                        nCpuMoe = nCpuMoe,
+                                        cacheDir = if (c.engine == EngineKind.LITERT_LM) {
+                                            java.io.File(app.cacheDir, "litertlm").apply { mkdirs() }.absolutePath
+                                        } else {
+                                            null
+                                        },
+                                    ),
+                                )
+                            },
+                            onUnload = { unloadActive() },
+                            onDelete = { pendingDelete = it },
+                        )
+                        Spacer(Modifier.height(9.dp))
+                    }
+                }
+
+                val imported = entries.filter { it.isImported }.filter(::entryMatches)
                 if (filter == "all" && imported.isNotEmpty()) {
                     item { Spacer(Modifier.height(4.dp)) }
                     item {
@@ -1884,20 +2130,20 @@ private fun BigActionButton(
 }
 
 @Composable
-private fun PillButton(label: String, onClick: () -> Unit) {
+private fun PillButton(label: String, enabled: Boolean = true, onClick: () -> Unit) {
     Box(
         modifier = Modifier
             .height(30.dp)
             .clip(RoundedCornerShape(9.dp))
-            .background(Palette.AccentSoft)
-            .clickable(onClick = onClick)
+            .background(if (enabled) Palette.AccentSoft else Palette.Field)
+            .clickable(enabled = enabled, onClick = onClick)
             .padding(horizontal = 10.dp),
         contentAlignment = Alignment.Center,
     ) {
         Text(
             text = label,
             style = MaterialTheme.typography.labelMedium.copy(fontSize = 11.sp),
-            color = Palette.Accent,
+            color = if (enabled) Palette.Accent else Palette.TextFaint,
             maxLines = 1,
         )
     }

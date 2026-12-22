@@ -11,6 +11,7 @@ fps=${7:-60}
 mobile_major=${8:-}
 software=${9:-0}
 log=${10:-}
+java_mode=${11:-0}
 
 export XDG_RUNTIME_DIR=/tmp/runtime-root
 mkdir -p "$XDG_RUNTIME_DIR"
@@ -64,6 +65,12 @@ trap 'exit 129' HUP
 # X11/GTK/wxWidgets defaults: skip ARGB visuals and the a11y bridge even outside software
 # mode; software mode additionally disables GL/Vulkan compositors and forces Cairo/llvmpipe.
 shellforge_prepare_env
+if [ "$java_mode" = 1 ]; then
+  shellforge_prepare_java
+  export SHELLFORGE_JAVA_SWING=1
+else
+  export SHELLFORGE_JAVA_SWING=0
+fi
 
 # Reuse one per-session D-Bus daemon across app launches instead of starting a fresh bus.
 export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
@@ -105,19 +112,47 @@ if [ -x "$dir/capture" ]; then
   capture_pid=$!
 fi
 accel=software
+virgl_fallback=0
+virgl_fallback_reason=""
 if [ "$software" = 1 ]; then
+  accel=software
+  virgl_fallback_reason="forced_software"
   echo "TermFoldGL: software (forced)"
+  shellforge_enable_software_gl
 elif [ -S "$dir/gpu" ] && [ -x "$dir/probe" ]; then
   if LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=virpipe VTEST_SOCKET_NAME="$dir/gpu" timeout 5 "$dir/probe" >"$dir/result" 2>&1; then
-    export LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=virpipe VTEST_SOCKET_NAME="$dir/gpu"
+    # VirGL works: only the virpipe transport is exported. LIBGL_ALWAYS_SOFTWARE is not
+    # inherited by the app, so hardware-accelerated apps do not silently drop to llvmpipe.
+    export GALLIUM_DRIVER=virpipe VTEST_SOCKET_NAME="$dir/gpu"
     accel=$(head -n 1 "$dir/result")
+    [ -n "$accel" ] || accel=virgl
   else
-    echo "TermFoldGL: probe failed $?"
+    probe_status=$?
+    echo "TermFoldGL: probe failed $probe_status"
     tail -n 10 "$dir/result" | sed 's/^/TermFoldGL: /'
+    accel=software
+    virgl_fallback=1
+    virgl_fallback_reason="probe_failed_$probe_status"
+    shellforge_enable_software_gl
   fi
-fi
-if [ "$software" = 1 ]; then
+else
+  accel=software
+  virgl_fallback=1
+  virgl_fallback_reason="no_virgl_bridge"
   shellforge_enable_software_gl
+fi
+if [ "$virgl_fallback" = 1 ]; then
+  export SHELLFORGE_VIRGL_FALLBACK=1
+  export SHELLFORGE_VIRGL_FALLBACK_REASON="$virgl_fallback_reason"
+  echo "TermFoldGL: virgl_fallback=1 reason=$virgl_fallback_reason"
+  shellforge_log_line "--- gl: virgl_fallback=1 reason=$virgl_fallback_reason ---"
+else
+  export SHELLFORGE_VIRGL_FALLBACK=0
+  if [ -n "$virgl_fallback_reason" ]; then
+    export SHELLFORGE_VIRGL_FALLBACK_REASON="$virgl_fallback_reason"
+  else
+    unset SHELLFORGE_VIRGL_FALLBACK_REASON || true
+  fi
 fi
 echo "TermFoldGL: $accel"
 if [ "$launch_mode" = electron ]; then
