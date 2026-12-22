@@ -36,6 +36,16 @@ class LinuxLaunchEnvironmentTest {
         assertEquals("none", env["PULSE_SERVER"])
         assertFalse(env.containsKey("LIBGL_ALWAYS_SOFTWARE"))
         assertEquals("/root/.shellforge/logs/apps/firefox-esr.log", env["SHELLFORGE_APP_LOG"])
+        assertEquals("1", env["_JAVA_AWT_WM_NONREPARENTING"])
+        assertEquals(
+            "-Dsun.java2d.xrender=false -Djava.awt.headless=false",
+            env["JAVA_TOOL_OPTIONS"],
+        )
+        assertFalse(env.containsKey("GALLIUM_DRIVER"))
+        assertFalse(env.containsKey("MESA_LOADER_DRIVER_OVERRIDE"))
+        assertFalse(env.containsKey("GDK_DISABLE"))
+        assertFalse(env.containsKey("GDK_GL"))
+        assertFalse(env.containsKey("GSK_RENDERER"))
     }
 
     @Test
@@ -59,6 +69,31 @@ class LinuxLaunchEnvironmentTest {
         assertEquals("1", env["NO_AT_BRIDGE"])
         assertEquals("1", env["LIBGL_DRI3_DISABLE"])
         assertEquals("1", env["XLIB_SKIP_ARGB_VISUALS"])
+    }
+
+    @Test
+    fun `existing java tool options are preserved and flags are not duplicated`() {
+        val once = LinuxLaunchEnvironment.javaToolOptions("-Xmx2g -Dfoo=bar")
+        assertEquals(
+            "-Xmx2g -Dfoo=bar -Dsun.java2d.xrender=false -Djava.awt.headless=false",
+            once,
+        )
+        val twice = LinuxLaunchEnvironment.javaToolOptions(once)
+        assertEquals(once, twice)
+        val env = LinuxLaunchEnvironment.graphical(
+            display = "7",
+            auth = "/root/tf-7/auth",
+            dpi = 96,
+            app = "arduino",
+            javaToolOptions = twice,
+        ).values
+        assertEquals(once, env["JAVA_TOOL_OPTIONS"])
+        assertEquals("1", env["_JAVA_AWT_WM_NONREPARENTING"])
+    }
+
+    @Test
+    fun `wrapper paths map to a stable app log name`() {
+        assertEquals("/root/.shellforge/logs/apps/arduino.log", LinuxLaunchEnvironment.logPath("/usr/bin/arduino"))
     }
 
     @Test

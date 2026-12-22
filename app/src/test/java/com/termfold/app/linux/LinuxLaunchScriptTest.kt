@@ -36,6 +36,10 @@ class LinuxLaunchScriptTest {
             "GDK_GL=disable",
             "GSK_RENDERER=cairo",
             "GDK_BACKEND=x11",
+            "_JAVA_AWT_WM_NONREPARENTING=1",
+            "JAVA_TOOL_OPTIONS",
+            "-Dsun.java2d.xrender=false",
+            "-Djava.awt.headless=false",
             "-extension MIT-SHM",
             "Xtigervnc -help",
             "MIT-SHM",
@@ -66,9 +70,10 @@ class LinuxLaunchScriptTest {
     fun `assembled launcher logs unbuffered app openbox x11 and final exit`() {
         val script = assembled()
         listOf(
-            "stdbuf -oL -eL",
+            "stdbuf -o0 -e0",
             "APP_LOG",
             ">>\"\$APP_LOG\" 2>&1",
+            "shellforge_prepare_java",
             "shellforge_start_vnc",
             "shellforge_start_openbox",
             "shellforge_launch_app",
@@ -86,6 +91,12 @@ class LinuxLaunchScriptTest {
         ).forEach { token -> assertTrue("missing $token", script.contains(token)) }
         // Openbox and Xtigervnc must not be silenced to /dev/null any more.
         assertTrue(!script.contains("openbox --sm-disable --config-file \"\$dir/window.xml\" >/dev/null"))
+        // Software rendering vars are only selected by the software=1 guard, never by the
+        // no-GPU fallback label alone.
+        assertTrue(script.contains("if [ \"\${software:-0}\" = 1 ]; then"))
+        assertTrue(
+            !script.contains("if [ \"\$accel\" = software ]; then\n  shellforge_enable_software_gl"),
+        )
     }
 
     @Test

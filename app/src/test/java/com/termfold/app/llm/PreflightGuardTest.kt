@@ -173,6 +173,106 @@ class PreflightGuardTest {
     }
 
     @Test
+    fun `download is gated only by free storage even when available RAM is tight`() {
+        val result = PreflightGuard.check(
+            PreflightRequest(
+                modelBytes = 2_000_000_000L,
+                contextSize = 4096,
+                availableRamBytes = 10_000_000L,
+                availableStorageBytes = 100_000_000_000L,
+            ),
+        )
+        assertFalse(result.availableRamOk)
+        assertFalse(result.canLoad)
+        assertTrue(result.canDownload)
+        assertNotNull(result.downloadAdvisory)
+
+        val noStorage = PreflightGuard.check(
+            PreflightRequest(
+                modelBytes = 2_000_000_000L,
+                contextSize = 4096,
+                availableRamBytes = 10_000_000_000L,
+                availableStorageBytes = 100_000L,
+            ),
+        )
+        assertFalse(noStorage.freeSpaceOk)
+        assertFalse(noStorage.canDownload)
+        assertNull(noStorage.downloadAdvisory)
+    }
+
+    @Test
+    fun `large phone low free RAM offers explicit load anyway instead of blocking`() {
+        val total = 12L * 1024 * 1024 * 1024
+        val available = 3_000_000_000L
+        val result = PreflightGuard.check(
+            PreflightRequest(
+                modelBytes = 4_000_000_000L,
+                contextSize = 4096,
+                availableRamBytes = available,
+                availableStorageBytes = 100_000_000_000L,
+                runtimeOverheadBytes = 0L,
+                kvBytesPerToken = 0L,
+                totalRamBytes = total,
+            ),
+        )
+        // 4 GB is over 75% of 3 GB free but under 65% of the 12 GB total.
+        assertFalse(result.availableRamOk)
+        assertTrue(result.totalRamOk)
+        assertTrue(result.needsLowRamConfirmation)
+        assertTrue(result.canLoad)
+        assertEquals(PreflightGuard.LOW_RAM_NOW_WARNING, result.warning)
+        assertNull(result.blockReason)
+        assertEquals(total, result.totalRamBytes)
+        assertEquals((total * 0.65).toLong(), result.totalRamLimitBytes)
+        assertTrue(result.canDownload)
+        assertNotNull(result.downloadAdvisory)
+    }
+
+    @Test
+    fun `small phones keep the hard RAM block`() {
+        val total = 8L * 1024 * 1024 * 1024
+        val result = PreflightGuard.check(
+            PreflightRequest(
+                modelBytes = 4_000_000_000L,
+                contextSize = 4096,
+                availableRamBytes = 3_000_000_000L,
+                availableStorageBytes = 100_000_000_000L,
+                runtimeOverheadBytes = 0L,
+                kvBytesPerToken = 0L,
+                totalRamBytes = total,
+            ),
+        )
+        assertFalse(result.availableRamOk)
+        assertTrue(result.totalRamOk)
+        assertFalse(result.needsLowRamConfirmation)
+        assertFalse(result.canLoad)
+        assertNotNull(result.blockReason)
+    }
+
+    @Test
+    fun `a model over 65 percent of total RAM is blocked`() {
+        val total = 12L * 1024 * 1024 * 1024
+        val result = PreflightGuard.check(
+            PreflightRequest(
+                modelBytes = 9_000_000_000L,
+                contextSize = 4096,
+                availableRamBytes = 2_000_000_000L,
+                availableStorageBytes = 100_000_000_000L,
+                runtimeOverheadBytes = 0L,
+                kvBytesPerToken = 0L,
+                totalRamBytes = total,
+            ),
+        )
+        assertFalse(result.availableRamOk)
+        assertFalse(result.totalRamOk)
+        assertFalse(result.needsLowRamConfirmation)
+        assertFalse(result.canLoad)
+        assertTrue(result.blockReason!!.contains("65%"))
+        assertNotNull(result.downloadAdvisory)
+        assertTrue(result.canDownload)
+    }
+
+    @Test
     fun `formatBytes uses readable units`() {
         assertEquals("512 B", PreflightGuard.formatBytes(512))
         assertEquals("1.0 KB", PreflightGuard.formatBytes(1024))

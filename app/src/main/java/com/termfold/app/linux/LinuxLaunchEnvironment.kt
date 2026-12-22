@@ -30,6 +30,20 @@ internal object LinuxLaunchEnvironment {
 
     fun logPath(app: String): String = "$LOG_DIR/${logFileName(app)}"
 
+    /** Required JVM flags so Java Swing/AWT apps paint on the bundled X11/Openbox desktop. */
+    private val JAVA_SWING_FLAGS = listOf(
+        "-Dsun.java2d.xrender=false",
+        "-Djava.awt.headless=false",
+    )
+
+    /** Preserve whatever the user already set while adding the flags exactly once. */
+    fun javaToolOptions(existing: String?): String {
+        val current = existing?.trim().orEmpty()
+        val tokens = current.split(Regex("\\s+")).filter { it.isNotBlank() }
+        val missing = JAVA_SWING_FLAGS.filterNot { it in tokens }
+        return (listOf(current).filter { it.isNotEmpty() } + missing).joinToString(" ")
+    }
+
     /**
      * Build the guest environment for one app. [pulseSocket] says whether a guest PulseAudio
      * socket already exists; otherwise apps get a silent ALSA null device and SDL's dummy driver
@@ -42,6 +56,7 @@ internal object LinuxLaunchEnvironment {
         app: String,
         software: Boolean = false,
         pulseSocket: Boolean = false,
+        javaToolOptions: String? = null,
     ): LinuxLaunchEnv {
         val scale = String.format(Locale.ROOT, "%.2f", dpi / 96.0)
         val log = logPath(app)
@@ -62,6 +77,8 @@ internal object LinuxLaunchEnvironment {
             "LIBGL_DRI3_DISABLE" to "1",
             "XLIB_SKIP_ARGB_VISUALS" to "1",
             "AUDACITY_MODULES_PATH" to "",
+            "_JAVA_AWT_WM_NONREPARENTING" to "1",
+            "JAVA_TOOL_OPTIONS" to javaToolOptions(javaToolOptions),
             "SHELLFORGE_APP_LOG" to log,
         )
         if (software) {

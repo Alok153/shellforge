@@ -33,6 +33,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.lifecycleScope
+import com.termfold.app.core.EnvVault
 import com.termfold.app.core.Folder
 import com.termfold.app.core.Session
 import com.termfold.app.shell.*
@@ -317,6 +318,9 @@ private class Desktop(val host: LinuxWindowActivity, val entry: DesktopEntry, va
                     context.assets.open("x-frame-arm64").use { src -> helper.outputStream().use { src.copyTo(it) } }
                     helper.setExecutable(true)
                 }.getOrDefault(false)
+            val existingJavaOptions = runCatching {
+                EnvVault.load(ShellPaths.rootfsDir(context))["JAVA_TOOL_OPTIONS"]
+            }.getOrNull() ?: System.getenv("JAVA_TOOL_OPTIONS")
             val launchEnv = LinuxLaunchEnvironment.graphical(
                 display = number,
                 auth = "$guest/auth",
@@ -324,6 +328,7 @@ private class Desktop(val host: LinuxWindowActivity, val entry: DesktopEntry, va
                 app = entry.executable,
                 software = software,
                 pulseSocket = LinuxApps.hasPulseSocket(context),
+                javaToolOptions = existingJavaOptions,
             )
             val p=LinuxApps.process(context,"termfold-display.sh",number,guest,geometry,entry.executable,
                 dpi.toString(), launchMode, fps.toString(),

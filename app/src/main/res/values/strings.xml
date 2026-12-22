@@ -874,6 +874,7 @@
     <string name="local_models_context">Context</string>
     <string name="local_models_download">Download</string>
     <string name="local_models_load">Load into memory</string>
+    <string name="local_models_load_anyway">Load anyway</string>
     <string name="local_models_loaded">Loaded</string>
     <string name="local_models_downloading">Downloading %1$d%%</string>
     <string name="local_models_delete">Remove</string>

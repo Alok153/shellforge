@@ -16,10 +16,25 @@ shellforge_enable_software_gl() {
   export XLIB_SKIP_ARGB_VISUALS=1
 }
 
+shellforge_prepare_java() {
+  export _JAVA_AWT_WM_NONREPARENTING=1
+  local existing="${JAVA_TOOL_OPTIONS:-}" option
+  for option in -Dsun.java2d.xrender=false -Djava.awt.headless=false; do
+    case " $existing " in
+      *" $option "*) ;;
+      *)
+        if [ -n "$existing" ]; then existing="$existing $option"; else existing="$option"; fi
+        ;;
+    esac
+  done
+  export JAVA_TOOL_OPTIONS="$existing"
+}
+
 shellforge_prepare_env() {
   export GDK_BACKEND=x11 QT_QPA_PLATFORM=xcb
   export QT_X11_NO_MITSHM=1 NO_AT_BRIDGE=1 LIBGL_DRI3_DISABLE=1
   export XLIB_SKIP_ARGB_VISUALS=1
+  shellforge_prepare_java
   if [ "${software:-0}" = 1 ]; then
     shellforge_enable_software_gl
   fi
@@ -88,7 +103,7 @@ shellforge_start_vnc() {
         -auth "$XAUTHORITY" -rfbport -1 -rfbunixpath "$dir/view" -rfbunixmode 0600
         -SecurityTypes None -localhost -AlwaysShared -noreset)
   if command -v stdbuf >/dev/null 2>&1; then
-    stdbuf -oL -eL "${cmd[@]}" >>"$APP_LOG" 2>&1 &
+    stdbuf -o0 -e0 "${cmd[@]}" >>"$APP_LOG" 2>&1 &
   else
     "${cmd[@]}" >>"$APP_LOG" 2>&1 &
   fi
@@ -113,7 +128,7 @@ shellforge_wait_vnc() {
 shellforge_start_openbox() {
   local -a cmd=(openbox --sm-disable --config-file "$dir/window.xml")
   if command -v stdbuf >/dev/null 2>&1; then
-    stdbuf -oL -eL "${cmd[@]}" >>"$APP_LOG" 2>&1 &
+    stdbuf -o0 -e0 "${cmd[@]}" >>"$APP_LOG" 2>&1 &
   else
     "${cmd[@]}" >>"$APP_LOG" 2>&1 &
   fi
@@ -135,7 +150,7 @@ shellforge_log_header() {
 shellforge_launch_app() {
   local -a unbuffered=()
   if command -v stdbuf >/dev/null 2>&1; then
-    unbuffered=(stdbuf -oL -eL)
+    unbuffered=(stdbuf -o0 -e0)
   fi
   local -a bus=()
   if [ -n "${DBUS_SESSION_BUS_ADDRESS:-}" ]; then

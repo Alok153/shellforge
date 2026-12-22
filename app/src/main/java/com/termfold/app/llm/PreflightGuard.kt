@@ -2,7 +2,6 @@ package com.termfold.app.llm
 
 import android.app.ActivityManager
 import android.content.Context
-import android.os.Build
 import android.os.Debug
 import android.os.StatFs
 import java.io.File
@@ -12,8 +11,10 @@ import kotlin.math.max
 /**
  * Real RAM + free-storage preflight used before every model download and load.
  *
- * The arithmetic is kept in a pure function so JVM tests can pin the 75% rule, KV-cache growth
- * and storage headroom without an Android device.
+ * Downloads are gated by storage only: Android's momentary `availMem` is a cache-accounting
+ * number, not a reason to refuse a multi-GB download on a 16 GB phone. Loading is gated by the
+ * 65% total-RAM budget and, when free RAM is momentarily tight on a >=12 GB device, asks for an
+ * explicit "load anyway" confirmation instead of hard-blocking.
  */
 data class PreflightRequest(
     val modelBytes: Long,
@@ -25,6 +26,9 @@ data class PreflightRequest(
     val storageHeadroomBytes: Long = PreflightGuard.DEFAULT_STORAGE_HEADROOM_BYTES,
     val ramBudgetFraction: Double = PreflightGuard.RAM_BUDGET_FRACTION,
     val ramWarnFraction: Double = PreflightGuard.RAM_WARN_FRACTION,
+    /** ActivityManager.MemoryInfo.totalMem; 0 keeps the legacy availMem-only rule for tests. */
+    val totalRamBytes: Long = 0L,
+    val totalRamBudgetFraction: Double = PreflightGuard.TOTAL_RAM_BUDGET_FRACTION,
 )
 
 data class PreflightResult(
@@ -42,8 +46,17 @@ data class PreflightResult(
     val storageShortfallBytes: Long,
     val warning: String?,
     val blockReason: String?,
+    val totalRamBytes: Long = 0L,
+    val totalRamLimitBytes: Long = 0L,
+    val totalRamOk: Boolean = true,
+    val needsLowRamConfirmation: Boolean = false,
+    /** Yellow, non-blocking download note when RAM is tight but storage is fine. */
+    val downloadAdvisory: String? = null,
 ) {
-    val canLoad: Boolean get() = availableRamOk && freeSpaceOk
+    /** Load needs storage plus the hard total-RAM budget; low momentary RAM may be overridden. */
+    val canLoad: Boolean get() = freeSpaceOk && totalRamOk && (availableRamOk || needsLowRamConfirmation)
+
+    /** Download is deliberately independent of momentary availMem. */
     val canDownload: Boolean get() = freeSpaceOk
 }
 
@@ -52,6 +65,14 @@ object PreflightGuard {
     /** 75% of real ActivityManager.MemoryInfo.availMem. */
     const val RAM_BUDGET_FRACTION = 0.75
     const val RAM_WARN_FRACTION = 0.60
+
+    /** A model should never ask for more than 65% of the device's physical RAM. */
+    const val TOTAL_RAM_BUDGET_FRACTION = 0.65
+
+    /** Phones with at least 12 GB can usually reclaim cached pages; smaller phones stay strict. */
+    const val LOW_RAM_OVERRIDE_MIN_TOTAL_BYTES = 12L * 1024 * 1024 * 1024
+
+    const val LOW_RAM_NOW_WARNING = "Low free RAM right now — close background apps or load anyway"
 
     /** 2 (K+V) * 32 layers * 8 KV heads * 128 head-dim * ~1.06 bytes for q8_0. */
     const val DEFAULT_KV_BYTES_PER_TOKEN = 69_632L
@@ -73,10 +94,24 @@ object PreflightGuard {
         val budgetFraction = request.ramBudgetFraction.coerceIn(0.05, 1.0)
         val limit = (max(0L, request.availableRamBytes) * budgetFraction).toLong()
         val availableRamOk = estimatedRam <= limit
+
+        val totalRam = max(0L, request.totalRamBytes)
+        val hasTotalRam = totalRam > 0L
+        val totalBudgetFraction = request.totalRamBudgetFraction.coerceIn(0.05, 1.0)
+        val totalLimit = if (hasTotalRam) (totalRam * totalBudgetFraction).toLong() else 0L
+        val totalRamOk = !hasTotalRam || estimatedRam <= totalLimit
+        val lowFreeRamOverride = hasTotalRam &&
+            totalRam >= LOW_RAM_OVERRIDE_MIN_TOTAL_BYTES &&
+            !availableRamOk &&
+            totalRamOk
+
         val requiredStorage = modelBytes + max(0L, request.storageHeadroomBytes)
         val freeSpaceOk = max(0L, request.availableStorageBytes) >= requiredStorage
         val warnLimit = (max(0L, request.availableRamBytes) * request.ramWarnFraction.coerceIn(0.0, budgetFraction)).toLong()
         val warning = when {
+            !totalRamOk -> "Estimated RAM ${formatBytes(estimatedRam)} exceeds 65% of this device's " +
+                "${formatBytes(totalRam)} total RAM (${formatBytes(totalLimit)}). Choose a smaller model or quant."
+            lowFreeRamOverride -> LOW_RAM_NOW_WARNING
             !availableRamOk -> "Estimated RAM ${formatBytes(estimatedRam)} exceeds the 75% safe limit " +
                 "${formatBytes(limit)} of ${formatBytes(request.availableRamBytes)} available."
             estimatedRam > warnLimit -> "Estimated RAM ${formatBytes(estimatedRam)} is above " +
@@ -86,8 +121,17 @@ object PreflightGuard {
         val blockReason = when {
             !freeSpaceOk -> "Not enough free storage: need ${formatBytes(requiredStorage)}, " +
                 "${formatBytes(max(0L, request.availableStorageBytes))} free."
-            !availableRamOk -> "Not enough available RAM: estimated ${formatBytes(estimatedRam)} " +
+            !totalRamOk -> "Not enough device RAM: estimated ${formatBytes(estimatedRam)} " +
+                "(model + KV cache + runtime) exceeds 65% of ${formatBytes(totalRam)} total RAM."
+            !availableRamOk && !lowFreeRamOverride -> "Not enough available RAM: estimated ${formatBytes(estimatedRam)} " +
                 "(model + KV cache + runtime) exceeds 75% of ${formatBytes(request.availableRamBytes)} available."
+            else -> null
+        }
+        val downloadAdvisory = when {
+            !freeSpaceOk -> null
+            !totalRamOk -> "This model is estimated at ${formatBytes(estimatedRam)}, above the 65% " +
+                "device-RAM budget (${formatBytes(totalLimit)}). You can still download it, but it may not load here."
+            !availableRamOk -> "Low free RAM right now. You can still download it; close background apps before loading."
             else -> null
         }
         return PreflightResult(
@@ -104,10 +148,15 @@ object PreflightGuard {
             storageShortfallBytes = max(0L, requiredStorage - max(0L, request.availableStorageBytes)),
             warning = warning,
             blockReason = blockReason,
+            totalRamBytes = totalRam,
+            totalRamLimitBytes = totalLimit,
+            totalRamOk = totalRamOk,
+            needsLowRamConfirmation = lowFreeRamOverride,
+            downloadAdvisory = downloadAdvisory,
         )
     }
 
-    /** Reads real `ActivityManager.MemoryInfo.availMem` and the real free bytes on app storage. */
+    /** Reads real `ActivityManager.MemoryInfo.availMem`/`totalMem` and real free app storage. */
     fun preflight(
         context: Context,
         modelBytes: Long,
@@ -126,6 +175,7 @@ object PreflightGuard {
                 availableRamBytes = info.availMem.coerceAtLeast(0L),
                 availableStorageBytes = availableStorage,
                 kvBytesPerToken = defaultKvBytesPerToken(engine),
+                totalRamBytes = totalRamBytes(context, info),
             ),
         )
     }
@@ -152,6 +202,23 @@ object PreflightGuard {
         val info = ActivityManager.MemoryInfo()
         am.getMemoryInfo(info)
         return info.availMem.coerceAtLeast(0L)
+    }
+
+    fun totalRamBytes(context: Context): Long {
+        val am = context.getSystemService(ActivityManager::class.java)
+        val info = ActivityManager.MemoryInfo()
+        am?.getMemoryInfo(info)
+        return totalRamBytes(context, info)
+    }
+
+    private fun totalRamBytes(context: Context, info: ActivityManager.MemoryInfo): Long {
+        if (info.totalMem > 0L) return info.totalMem
+        runCatching {
+            val text = File("/proc/meminfo").readText()
+            Regex("""(?m)^MemTotal:\s*(\d+)\s*kB""").find(text)?.groupValues?.get(1)
+                ?.toLongOrNull()?.let { return it * 1024L }
+        }
+        return 0L
     }
 
     /** Real host-wide available RAM in MB from `/proc/meminfo` (used inside `:local_llm`). */

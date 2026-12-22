@@ -90,6 +90,7 @@ private data class LocalModelsSnapshot(
     val wiringEnabled: Boolean,
     val availableRamBytes: Long,
     val availableStorageBytes: Long,
+    val totalRamBytes: Long = 0L,
 )
 
 private suspend fun readSnapshot(context: Context): LocalModelsSnapshot {
@@ -105,6 +106,7 @@ private suspend fun readSnapshot(context: Context): LocalModelsSnapshot {
                 app,
                 LocalModelStore.modelsDir(app),
             ),
+            totalRamBytes = PreflightGuard.totalRamBytes(app),
         )
     }
 }
@@ -328,6 +330,7 @@ fun LocalModelsScreen(
     var wiringEnabled by remember { mutableStateOf(false) }
     var availableRamBytes by remember { mutableStateOf(0L) }
     var availableStorageBytes by remember { mutableStateOf(0L) }
+    var totalRamBytes by remember { mutableStateOf(0L) }
     var filter by rememberSaveable { mutableStateOf("all") }
     var message by remember { mutableStateOf<String?>(null) }
     var errorText by remember { mutableStateOf<String?>(null) }
@@ -349,6 +352,7 @@ fun LocalModelsScreen(
         wiringEnabled = snapshot.wiringEnabled
         availableRamBytes = snapshot.availableRamBytes
         availableStorageBytes = snapshot.availableStorageBytes
+        totalRamBytes = snapshot.totalRamBytes
     }
 
     LaunchedEffect(Unit) {
@@ -733,6 +737,7 @@ fun LocalModelsScreen(
                             status = status,
                             availableRamBytes = availableRamBytes,
                             availableStorageBytes = availableStorageBytes,
+                            totalRamBytes = totalRamBytes,
                             downloadProgress = { card, variant ->
                                 downloadProgress["${card.id}:${variant.id}"]
                             },
@@ -1271,6 +1276,7 @@ private fun CuratedModelCard(
     status: EngineStatus,
     availableRamBytes: Long,
     availableStorageBytes: Long,
+    totalRamBytes: Long,
     downloadProgress: (LocalModelCatalogEntry, LocalModelVariant) -> Float?,
     downloadError: (LocalModelCatalogEntry, LocalModelVariant) -> String?,
     onDownload: (LocalModelCatalogEntry, LocalModelVariant, Boolean) -> Unit,
@@ -1299,7 +1305,14 @@ private fun CuratedModelCard(
     val hasMmprojOption = variant.mmprojFile != null
     val totalBytes = variant.sizeBytes +
         if (includeVision && hasMmprojOption) variant.mmprojSizeBytes else 0L
-    val preflight = remember(totalBytes, contextSize, card.engine, availableRamBytes, availableStorageBytes) {
+    val preflight = remember(
+        totalBytes,
+        contextSize,
+        card.engine,
+        availableRamBytes,
+        availableStorageBytes,
+        totalRamBytes,
+    ) {
         PreflightGuard.check(
             PreflightRequest(
                 modelBytes = totalBytes,
@@ -1307,6 +1320,7 @@ private fun CuratedModelCard(
                 availableRamBytes = availableRamBytes,
                 availableStorageBytes = availableStorageBytes,
                 kvBytesPerToken = PreflightGuard.defaultKvBytesPerToken(card.engine),
+                totalRamBytes = totalRamBytes,
             ),
         )
     }
@@ -1636,11 +1650,11 @@ private fun CuratedModelCard(
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 BigActionButton(
                     label = stringResource(R.string.local_models_download),
-                    enabled = preflight.canLoad,
+                    enabled = preflight.canDownload,
                     primary = true,
                     onClick = { onDownload(card, variant, includeVision) },
                 )
-                if (!preflight.canLoad) {
+                if (!preflight.canDownload) {
                     Text(
                         text = preflight.blockReason ?: "",
                         style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
@@ -1648,6 +1662,16 @@ private fun CuratedModelCard(
                         modifier = Modifier.weight(1f),
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+            if (preflight.canDownload) {
+                preflight.downloadAdvisory?.let { advisory ->
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = advisory,
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                        color = Palette.Yellow,
                     )
                 }
             }
@@ -1667,8 +1691,12 @@ private fun CuratedModelCard(
                     )
                 } else {
                     BigActionButton(
-                        label = if (loading) stringResource(R.string.local_models_phase_loading)
-                        else stringResource(R.string.local_models_load),
+                        label = when {
+                            loading -> stringResource(R.string.local_models_phase_loading)
+                            preflight.needsLowRamConfirmation ->
+                                stringResource(R.string.local_models_load_anyway)
+                            else -> stringResource(R.string.local_models_load)
+                        },
                         enabled = !loading && preflight.canLoad,
                         primary = true,
                         onClick = {

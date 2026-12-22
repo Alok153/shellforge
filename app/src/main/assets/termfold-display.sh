@@ -116,7 +116,7 @@ elif [ -S "$dir/gpu" ] && [ -x "$dir/probe" ]; then
     tail -n 10 "$dir/result" | sed 's/^/TermFoldGL: /'
   fi
 fi
-if [ "$accel" = software ]; then
+if [ "$software" = 1 ]; then
   shellforge_enable_software_gl
 fi
 echo "TermFoldGL: $accel"

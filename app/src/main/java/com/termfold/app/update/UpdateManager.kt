@@ -9,6 +9,8 @@ import android.provider.Settings
 import android.util.Log
 import androidx.core.content.FileProvider
 import com.termfold.app.BuildConfig
+import com.termfold.app.core.EnvVault
+import com.termfold.app.shell.ShellPaths
 import java.io.File
 import java.io.IOException
 import java.net.HttpURLConnection
@@ -40,8 +42,12 @@ object UpdateManager {
      * the TermFold upstream: an APK from another project would carry a different signing key and
      * must be rejected by [signedByUs].
      */
-    const val REPO = "WickedErAlok/ShellForge"
+    const val REPO = "Alok153/shellforge"
+    private const val API_ROOT = "https://api.github.com/repos/$REPO"
+    private const val API_ASSET_PREFIX = "$API_ROOT/releases/assets/"
     private const val DOWNLOAD_PREFIX = "https://github.com/$REPO/releases/download/"
+    internal const val NOT_FOUND_MESSAGE =
+        "No release found at github.com/Alok153/shellforge (publish a GitHub release, or add GITHUB_TOKEN in API Keys if the repo is private)."
     private const val PREFS = "updates"
 
     /** The release certificate for com.akn.shellforge, as a SHA-256 hex digest (lowercase). */
@@ -58,6 +64,7 @@ object UpdateManager {
         val url: String,
         val sha256: String?,
         val size: Long,
+        val assetId: Long = 0L,
     )
 
     sealed interface State {
@@ -101,6 +108,7 @@ object UpdateManager {
                         url = prefs.getString("latest_url", "").orEmpty(),
                         sha256 = prefs.getString("latest_sha", null),
                         size = prefs.getLong("latest_size", 0L),
+                        assetId = prefs.getLong("latest_asset_id", 0L),
                     )
                 )
             }
@@ -124,7 +132,8 @@ object UpdateManager {
         if (!quiet) _state.value = State.Checking
         scope.launch {
             try {
-                val release = fetchLatest()
+                val token = githubToken(app)
+                val release = fetchLatest(token)
                 val prefs = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
                 prefs.edit().putLong("checked_at", System.currentTimeMillis()).apply()
                 if (isNewer(release.version, BuildConfig.VERSION_NAME)) {
@@ -135,6 +144,7 @@ object UpdateManager {
                         .putString("latest_url", release.url)
                         .putString("latest_sha", release.sha256)
                         .putLong("latest_size", release.size)
+                        .putLong("latest_asset_id", release.assetId)
                         .apply()
                     _hasUpdate.value = true
                     val ready = downloaded(app, release)
@@ -160,7 +170,7 @@ object UpdateManager {
         scope.launch {
             try {
                 _state.value = State.Downloading(release, 0f)
-                val file = fetchApk(app, release) { _state.value = State.Downloading(release, it) }
+                val file = fetchApk(app, release, githubToken(app)) { _state.value = State.Downloading(release, it) }
                 _state.value = State.Ready(release, file)
             } catch (error: Exception) {
                 Log.w(TAG, "Update download failed", error)
@@ -196,21 +206,24 @@ object UpdateManager {
         return Release(
             version, prefs.getString("latest_name", "").orEmpty(), prefs.getString("latest_notes", "").orEmpty(),
             prefs.getString("latest_url", "").orEmpty(), prefs.getString("latest_sha", null), prefs.getLong("latest_size", 0L),
+            prefs.getLong("latest_asset_id", 0L),
         )
     }
 
-    private fun fetchLatest(): Release {
-        val json = httpGet("https://api.github.com/repos/$REPO/releases/latest")
+    private fun fetchLatest(token: String?): Release {
+        val json = httpGet("$API_ROOT/releases/latest", token)
         val root = JSONObject(json)
         val tag = root.getString("tag_name")
         val assets = root.getJSONArray("assets")
         var url: String? = null
         var size = 0L
+        var assetId = 0L
         for (i in 0 until assets.length()) {
             val asset = assets.getJSONObject(i)
             if (asset.getString("name").endsWith(".apk", ignoreCase = true)) {
                 url = asset.getString("browser_download_url")
                 size = asset.optLong("size", 0L)
+                assetId = asset.optLong("id", 0L)
                 break
             }
         }
@@ -225,6 +238,7 @@ object UpdateManager {
             url = url,
             sha256 = sha,
             size = size,
+            assetId = assetId,
         )
     }
 
@@ -237,15 +251,19 @@ object UpdateManager {
             .trim()
             .take(1200)
 
-    private fun httpGet(address: String): String {
+    private fun httpGet(address: String, token: String?): String {
         val connection = URL(address).openConnection() as HttpURLConnection
         connection.connectTimeout = 15_000
         connection.readTimeout = 20_000
         connection.setRequestProperty("Accept", "application/vnd.github+json")
         connection.setRequestProperty("User-Agent", "ShellForge/${BuildConfig.VERSION_NAME}")
+        if (!token.isNullOrBlank()) {
+            connection.setRequestProperty("Authorization", "Bearer $token")
+            connection.setRequestProperty("X-GitHub-Api-Version", "2022-11-28")
+        }
         try {
             if (connection.responseCode == 404) {
-                throw IOException("No ShellForge release is published at github.com/$REPO yet.")
+                throw IOException(NOT_FOUND_MESSAGE)
             }
             if (connection.responseCode != 200) throw IOException("GitHub answered ${connection.responseCode}.")
             return connection.inputStream.bufferedReader().use { it.readText() }
@@ -253,6 +271,16 @@ object UpdateManager {
             connection.disconnect()
         }
     }
+
+    /** Reads the GitHub token from the same API Keys vault the rest of ShellForge uses. */
+    internal fun githubToken(context: Context): String? = runCatching {
+        githubToken(EnvVault.load(ShellPaths.rootfsDir(context)))
+    }.getOrNull()
+
+    /** Prefer GITHUB_TOKEN (the key Settings exposes), but accept GH_TOKEN set by hand. */
+    internal fun githubToken(values: Map<String, String>): String? =
+        values["GITHUB_TOKEN"]?.trim()?.takeIf { it.isNotEmpty() }
+            ?: values["GH_TOKEN"]?.trim()?.takeIf { it.isNotEmpty() }
 
     private fun updatesDir(context: Context): File = File(context.cacheDir, "updates").apply { mkdirs() }
 
@@ -269,16 +297,29 @@ object UpdateManager {
         return file
     }
 
-    private fun fetchApk(context: Context, release: Release, onProgress: (Float) -> Unit): File {
+    private fun fetchApk(
+        context: Context,
+        release: Release,
+        token: String?,
+        onProgress: (Float) -> Unit,
+    ): File {
         downloaded(context, release)?.let { return it }
         if (!release.url.startsWith(DOWNLOAD_PREFIX)) throw IOException("Refusing to download from outside this project.")
         cleanUp(context)
         val target = apkFile(context, release)
         val part = File(target.parentFile, target.name + ".part")
-        val connection = URL(release.url).openConnection() as HttpURLConnection
+        // The API asset endpoint is the only one that reliably serves private release assets with
+        // a token. Public releases work there too, so use it whenever GitHub gave us an asset id.
+        val address = if (release.assetId > 0) "$API_ASSET_PREFIX${release.assetId}" else release.url
+        val connection = URL(address).openConnection() as HttpURLConnection
         connection.connectTimeout = 15_000
         connection.readTimeout = 30_000
         connection.setRequestProperty("User-Agent", "ShellForge/${BuildConfig.VERSION_NAME}")
+        connection.setRequestProperty("Accept", "application/octet-stream")
+        if (!token.isNullOrBlank()) {
+            connection.setRequestProperty("Authorization", "Bearer $token")
+            connection.setRequestProperty("X-GitHub-Api-Version", "2022-11-28")
+        }
         try {
             if (connection.responseCode != 200) throw IOException("The download failed (${connection.responseCode}).")
             val total = connection.contentLengthLong.takeIf { it > 0 } ?: release.size
