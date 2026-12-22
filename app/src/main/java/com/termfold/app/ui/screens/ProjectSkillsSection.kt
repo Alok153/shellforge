@@ -812,7 +812,7 @@ private fun SkillPreviewDialog(
                             checked = useNpx,
                             onCheckedChange = { useNpx = it },
                             colors = SwitchDefaults.colors(
-                                checkedThumbColor = Color.White,
+                                checkedThumbColor = Palette.OnAccent,
                                 checkedTrackColor = Palette.Accent,
                                 checkedBorderColor = Palette.Accent,
                                 uncheckedThumbColor = Palette.TextDim,
@@ -847,7 +847,7 @@ private fun SkillPreviewDialog(
                                 onToggle(it)
                             },
                             colors = SwitchDefaults.colors(
-                                checkedThumbColor = Color.White,
+                                checkedThumbColor = Palette.OnAccent,
                                 checkedTrackColor = Palette.Accent,
                                 checkedBorderColor = Palette.Accent,
                                 uncheckedThumbColor = Palette.TextDim,

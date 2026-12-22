@@ -1,0 +1,77 @@
+package com.termfold.app.linux
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class LinuxLaunchEnvironmentTest {
+    @Test
+    fun `graphical environment forces x11 and safe audio fallback`() {
+        val env = LinuxLaunchEnvironment.graphical(
+            display = "42",
+            auth = "/root/tf-42/auth",
+            dpi = 144,
+            app = "/usr/bin/firefox-esr",
+        ).values
+        assertEquals(":42", env["DISPLAY"])
+        assertEquals("/root/tf-42/auth", env["XAUTHORITY"])
+        assertEquals("/tmp/runtime-root", env["XDG_RUNTIME_DIR"])
+        // dpi 144 / 96 = 1.50
+        assertEquals("1.50", env["GDK_DPI_SCALE"])
+        assertEquals("1.50", env["WINIT_X11_SCALE_FACTOR"])
+        assertEquals("144", env["QT_FONT_DPI"])
+        assertEquals("x11", env["XDG_SESSION_TYPE"])
+        assertEquals("x11", env["GDK_BACKEND"])
+        assertEquals("xcb", env["QT_QPA_PLATFORM"])
+        assertEquals("1", env["QT_X11_NO_MITSHM"])
+        assertEquals("0", env["MOZ_ENABLE_WAYLAND"])
+        assertEquals("1", env["NO_AT_BRIDGE"])
+        assertEquals("1", env["LIBGL_DRI3_DISABLE"])
+        assertEquals("unix:path=/tmp/runtime-root/bus", env["DBUS_SESSION_BUS_ADDRESS"])
+        assertEquals("dummy", env["SDL_AUDIODRIVER"])
+        assertEquals("/tmp/runtime-root/asound.conf", env["ALSA_CONFIG_PATH"])
+        assertFalse(env.containsKey("LIBGL_ALWAYS_SOFTWARE"))
+        assertFalse(env.containsKey("PULSE_SERVER"))
+        assertEquals("/root/.shellforge/logs/apps/firefox-esr.log", env["SHELLFORGE_APP_LOG"])
+    }
+
+    @Test
+    fun `software rendering bypasses virgl and llvmpipe is explicit`() {
+        val env = LinuxLaunchEnvironment.graphical(
+            display = "7",
+            auth = "/root/tf-7/auth",
+            dpi = 96,
+            app = "gimp",
+            software = true,
+        ).values
+        assertEquals("1", env["LIBGL_ALWAYS_SOFTWARE"])
+        assertEquals("llvmpipe", env["GALLIUM_DRIVER"])
+        assertEquals("llvmpipe", env["MESA_LOADER_DRIVER_OVERRIDE"])
+        assertEquals("1.00", env["GDK_DPI_SCALE"])
+    }
+
+    @Test
+    fun `pulse socket uses real audio when available`() {
+        val env = LinuxLaunchEnvironment.graphical(
+            display = "3",
+            auth = "/root/tf-3/auth",
+            dpi = 96,
+            app = "vlc",
+            pulseSocket = true,
+        ).values
+        assertEquals("unix:/tmp/runtime-root/pulse/native", env["PULSE_SERVER"])
+        assertEquals("/tmp/runtime-root", env["PIPEWIRE_RUNTIME_DIR"])
+        assertEquals("pulseaudio", env["SDL_AUDIODRIVER"])
+        assertFalse(env.containsKey("ALSA_CONFIG_PATH"))
+    }
+
+    @Test
+    fun `log names are sanitized and stable`() {
+        assertEquals("libreoffice.log", LinuxLaunchEnvironment.logFileName("libreoffice"))
+        assertEquals("my_app.log", LinuxLaunchEnvironment.logFileName("/opt/my app"))
+        assertEquals("app.log", LinuxLaunchEnvironment.logFileName(""))
+        assertEquals("AppRun.log", LinuxLaunchEnvironment.logFileName("/opt/termfold-images/x/AppRun"))
+        assertTrue(LinuxLaunchEnvironment.logPath("htop").startsWith("/root/.shellforge/logs/apps/"))
+    }
+}

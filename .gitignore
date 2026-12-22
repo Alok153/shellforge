@@ -13,10 +13,15 @@
 *.p12
 dist/
 
+.git.corrupt.*
+
 # >>> BlueprintX Pre-Push Guard (managed) >>>
 /app/src/main/assets/compat-shim-arm64-v8a.so
 /app/src/main/assets/debian-arm64-v8a.bin
 /app/src/main/assets/debian-x86_64.bin
 /app/src/main/assets/compat-shim-x86_64.so
+/docs/media/termfold-demo.gif
+/docs/media/termfold-promo.mp4
+/docs/screenshots/
+/tools/promo-v2/
 # <<< BlueprintX Pre-Push Guard (managed) <<<
-.git.corrupt.*

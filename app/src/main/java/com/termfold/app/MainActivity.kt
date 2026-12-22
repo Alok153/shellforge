@@ -275,6 +275,7 @@ internal fun TermFoldRoot(viewModel: AppViewModel) {
     var previewFraction by rememberSaveable { mutableFloatStateOf(0.5f) }
     var previewMax by rememberSaveable { mutableStateOf(false) }
     var tab by remember { mutableStateOf(NavTab.FOLDERS) }
+    var drawerOpen by rememberSaveable { mutableStateOf(false) }
     // Settings state lives above the tab content: the bottom bar swaps the whole screen, and the
     // catalogs, installed lists and scroll offsets must survive a trip to another tab.
     val settingsState = remember { SettingsUiState() }
@@ -315,6 +316,23 @@ internal fun TermFoldRoot(viewModel: AppViewModel) {
     val snapshotsPending by com.termfold.app.androidtest.UiSnapshotsRequest.pending.collectAsStateWithLifecycle()
     var newProject by remember { mutableStateOf(false) }
     val job by viewModel.job.collectAsStateWithLifecycle()
+
+    // The guided tour runs once, after Debian is usable, and can be replayed from Settings.
+    val tourPrefs = remember { context.getSharedPreferences("termfold_prefs", android.content.Context.MODE_PRIVATE) }
+    var showTour by rememberSaveable {
+        mutableStateOf(context is MainActivity && !tourPrefs.getBoolean("tour_seen", false))
+    }
+    if (showTour && job == null && shell.state == ShellState.READY) {
+        com.termfold.app.ui.screens.SetupTour { create ->
+            tourPrefs.edit().putBoolean("tour_seen", true).apply()
+            showTour = false
+            if (create) {
+                destination = Destination.Tabs
+                tab = NavTab.FOLDERS
+                newProject = true
+            }
+        }
+    }
     var searchOpen by remember { mutableStateOf(false) }
     var query by remember { mutableStateOf("") }
 
@@ -443,6 +461,7 @@ internal fun TermFoldRoot(viewModel: AppViewModel) {
                         if (selected != NavTab.FOLDERS) searchOpen = false
                         destination = Destination.Tabs
                     },
+                    onOpenDrawer = { drawerOpen = true },
                 )
             }
             // The folder being worked in, if any: its files can be shown beside the folder view,
@@ -499,11 +518,20 @@ internal fun TermFoldRoot(viewModel: AppViewModel) {
                                     searchOpen = searchOpen,
                                     onMore = { tab = NavTab.SETTINGS },
                                     useGrid = windowWidth.isWide,
+                                    onOpenDrawer = { drawerOpen = true },
                                 )
 
-                                NavTab.FILES -> FileManagerScreen(wide = windowWidth.isWide)
+                                NavTab.FILES -> FileManagerScreen(
+                                    wide = windowWidth.isWide,
+                                    onOpenDrawer = { drawerOpen = true },
+                                )
+
+                                NavTab.APPS -> com.termfold.app.linux.AppsScreen(
+                                    onOpenDrawer = { drawerOpen = true },
+                                )
 
                                 NavTab.SETTINGS -> SettingsScreen(
+                                    onShowTour = { showTour = true },
                                     shellState = shell.state,
                                     folderCount = data.folders.size,
                                     sessionCount = data.folders.sumOf { it.sessions.size },
@@ -519,6 +547,7 @@ internal fun TermFoldRoot(viewModel: AppViewModel) {
                                     uiState = settingsState,
                                     wide = windowWidth.isWide,
                                     onDataRestored = viewModel::syncProjects,
+                                    onOpenDrawer = { drawerOpen = true },
                                 )
                             }
                             }
@@ -595,10 +624,11 @@ internal fun TermFoldRoot(viewModel: AppViewModel) {
                         TerminalScreen(
                             folder = folder,
                             sessionId = session.id,
-                            sessionName = session.name,
-                            initialCommand = session.command,
-                            installCommand = session.installCommand,
-                            wide = windowWidth.isWide,
+                            onNewShell = {
+                                val names = folder.sessions.map { it.name }.toSet()
+                                val number = generateSequence(2) { it + 1 }.first { "Shell $it" !in names }
+                                viewModel.addSession(folder.id, "Shell $number", "")
+                            },
                             modifier = Modifier.windowInsetsPadding(
                                 WindowInsets.safeDrawing.only(
                                     WindowInsetsSides.Top + WindowInsetsSides.End
@@ -606,6 +636,13 @@ internal fun TermFoldRoot(viewModel: AppViewModel) {
                             ),
                             onBack = { destination = Destination.Folder(folder.id) },
                             onRestart = { TerminalHost.restart(context) },
+                            onDeleteShell = { id, next ->
+                                if (current.sessionId == id) {
+                                    destination = if (next != null) Destination.Terminal(folder.id, next)
+                                        else Destination.Folder(folder.id)
+                                }
+                                viewModel.removeSession(folder.id, id)
+                            },
                             filesOpen = filesOpen,
                             onToggleFiles = { filesOpen = !filesOpen },
                         )
@@ -747,6 +784,40 @@ internal fun TermFoldRoot(viewModel: AppViewModel) {
                 modifier = Modifier.fillMaxSize().zIndex(4f),
             )
         }
+
+        // ---- Command drawer: projects, sessions and the dev hub, opened from the top-left menu.
+        com.termfold.app.ui.screens.CommandDrawer(
+            open = drawerOpen,
+            folders = data.folders,
+            defaultSessions = data.defaultSessions,
+            uiState = settingsState,
+            onDismiss = { drawerOpen = false },
+            onNewProject = {
+                drawerOpen = false
+                destination = Destination.Tabs
+                tab = NavTab.FOLDERS
+                newProject = true
+            },
+            onOpenFolder = { id ->
+                drawerOpen = false
+                destination = Destination.Folder(id)
+            },
+            onOpenSession = { folderId, sessionId ->
+                drawerOpen = false
+                destination = Destination.Terminal(folderId, sessionId)
+            },
+            onOpenHub = { page ->
+                drawerOpen = false
+                destination = Destination.Tabs
+                tab = NavTab.SETTINGS
+                settingsState.page = page
+            },
+            onOpenApps = {
+                drawerOpen = false
+                destination = Destination.Tabs
+                tab = NavTab.APPS
+            },
+        )
     }
     }
 
@@ -790,6 +861,7 @@ internal fun TermFoldRoot(viewModel: AppViewModel) {
         addSessionFor = addSessionFor,
         onDismissAddSession = { addSessionFor = null },
         folderNameFor = { id -> data.folder(id)?.name.orEmpty() },
+        sessionFor = { target -> data.folder(target.folderId)?.sessions?.find { it.id == target.sessionId } },
         sessionIdsFor = { id -> data.folder(id)?.sessions?.map { it.id }.orEmpty() },
     )
 }
@@ -807,15 +879,35 @@ private fun OptionsLayer(
     addSessionFor: String?,
     onDismissAddSession: () -> Unit,
     folderNameFor: (String) -> String,
+    sessionFor: (OptionsTarget.Session) -> com.termfold.app.core.Session?,
     sessionIdsFor: (String) -> List<String>,
 ) {
+    var editing by remember { mutableStateOf<OptionsTarget.Session?>(null) }
+    editing?.let { target ->
+        sessionFor(target)?.let { original ->
+            NewSessionDialog(
+                existing = original,
+                onDismiss = { editing = null },
+                onCreate = { name, command, agent ->
+                    if (command != original.command || agent != original.acpAgentId) {
+                        val key = TerminalHost.sessionKey(target.folderId, original.id)
+                        TerminalHost.closeSession(key)
+                        com.termfold.app.acp.AcpSessions.close(key)
+                    }
+                    viewModel.editSession(target.folderId, original, name, command, agent)
+                    editing = null
+                },
+            )
+        }
+    }
     optionsFor?.let { target ->
-        val actions = listOf(
-            stringResource(R.string.action_remove) to { onRequestDelete(target) },
+        val actions = listOfNotNull<Pair<String, () -> Unit>>(
+            if (target is OptionsTarget.Session) "Edit" to { editing = target } else null,
+            stringResource(if (target is OptionsTarget.Session) R.string.delete_session else R.string.action_remove) to { onRequestDelete(target) },
         )
 
         OptionsSheet(
-            title = folderNameFor(target.folderId),
+            title = if (target is OptionsTarget.Session) sessionFor(target)?.name.orEmpty() else folderNameFor(target.folderId),
             actions = actions,
             onDismiss = onDismissOptions,
         )
@@ -839,9 +931,9 @@ private fun OptionsLayer(
     confirmDelete?.let { target ->
         val isFolder = target is OptionsTarget.Folder
         ConfirmDialog(
-            title = if (isFolder) stringResource(R.string.project_delete_title, folderNameFor(target.folderId)) else stringResource(R.string.action_remove),
-            body = if (isFolder) stringResource(R.string.project_delete_body) else folderNameFor(target.folderId),
-            confirmLabel = if (isFolder) stringResource(R.string.files_delete) else stringResource(R.string.action_remove),
+            title = if (isFolder) stringResource(R.string.project_delete_title, folderNameFor(target.folderId)) else sessionFor(target as OptionsTarget.Session)?.name.orEmpty(),
+            body = if (isFolder) stringResource(R.string.project_delete_body) else stringResource(R.string.delete_session_body),
+            confirmLabel = if (isFolder) stringResource(R.string.files_delete) else stringResource(R.string.delete_session),
             onConfirm = {
                 if (isFolder) {
                     // End the folder's running sessions before the definitions disappear,
@@ -880,14 +972,22 @@ private fun OptionsLayer(
 /** Preset-driven session creation, with a free-text command for the custom case. */
 @Composable
 private fun NewSessionDialog(
+    existing: com.termfold.app.core.Session? = null,
     onDismiss: () -> Unit,
     onCreate: (name: String, command: String, acpAgentId: String) -> Unit,
 ) {
     val context = LocalContext.current
     val presets = SessionPreset.entries
-    var selected by remember { mutableStateOf(0) }
-    var name by remember { mutableStateOf("") }
-    var command by remember { mutableStateOf("") }
+    var selected by remember {
+        mutableStateOf(when {
+            existing == null -> 0
+            existing.acpAgentId.isNotBlank() -> presets.size
+            else -> presets.indexOfFirst { it.defaultCommand == existing.command }
+                .takeIf { it >= 0 } ?: presets.indexOf(SessionPreset.CUSTOM)
+        })
+    }
+    var name by remember { mutableStateOf(existing?.name.orEmpty()) }
+    var command by remember { mutableStateOf(existing?.command.orEmpty()) }
 
     // The trailing pseudo-preset switches the session into ACP mode: it runs a registry agent
     // through the native agent interface instead of a shell.
@@ -902,6 +1002,7 @@ private fun NewSessionDialog(
         if (selected == acpIndex && agents.isEmpty() && !loadingAgents) {
             loadingAgents = true
             agents = com.termfold.app.acp.AcpRegistry.agents(context)
+            if (selectedAgent == null) selectedAgent = agents.find { it.id == existing?.acpAgentId }
             loadingAgents = false
         }
     }
@@ -915,7 +1016,8 @@ private fun NewSessionDialog(
         preset != null -> stringResource(preset.labelRes)
         else -> "ACP"
     }
-    val canConfirm = isAcp && selectedAgent != null ||
+    val agentId = if (isAcp) selectedAgent?.id ?: existing?.acpAgentId.orEmpty() else ""
+    val canConfirm = agentId.isNotBlank() ||
         preset == SessionPreset.SHELL ||
         effectiveCommand.isNotBlank()
 
@@ -925,7 +1027,7 @@ private fun NewSessionDialog(
         titleContentColor = Palette.Text,
         title = {
             Text(
-                text = stringResource(R.string.new_session_title),
+                text = if (existing != null) "Edit session" else stringResource(R.string.new_session_title),
                 style = MaterialTheme.typography.titleMedium,
             )
         },
@@ -939,6 +1041,14 @@ private fun NewSessionDialog(
 
                 Spacer(Modifier.height(16.dp))
 
+                if (existing != null && (agentId != existing.acpAgentId || effectiveCommand.trim() != existing.command)) {
+                    Text(
+                        "Changing the command or agent closes this session.",
+                        color = Palette.Pink,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    Spacer(Modifier.height(10.dp))
+                }
                 if (isAcp) {
                     Text(
                         text = stringResource(R.string.acp_agent_label),
@@ -974,8 +1084,8 @@ private fun NewSessionDialog(
                                         .clip(RoundedCornerShape(12.dp))
                                         .background(if (active) Palette.CardPressed else Color.Transparent)
                                         .clickable {
+                                            if (name.isBlank() || name == selectedAgent?.name) name = entry.name
                                             selectedAgent = entry
-                                            if (name.isBlank()) name = entry.name
                                         }
                                         .padding(horizontal = 8.dp, vertical = 8.dp),
                                     verticalAlignment = Alignment.CenterVertically,
@@ -1040,13 +1150,13 @@ private fun NewSessionDialog(
                     onCreate(
                         name.ifBlank { fallbackName }.trim(),
                         effectiveCommand.trim(),
-                        if (isAcp) selectedAgent?.id.orEmpty() else "",
+                        agentId,
                     )
                 },
                 enabled = canConfirm,
             ) {
                 Text(
-                    text = stringResource(R.string.action_add),
+                    text = if (existing != null) "Save" else stringResource(R.string.action_add),
                     color = if (canConfirm) Palette.Accent else Palette.TextFaint,
                     style = MaterialTheme.typography.labelLarge,
                 )

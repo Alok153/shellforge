@@ -309,7 +309,7 @@ private fun GradleProjectCacheRow(rootfs: File) {
                 }
             },
             colors = SwitchDefaults.colors(
-                checkedThumbColor = Color.White,
+                checkedThumbColor = Palette.OnAccent,
                 checkedTrackColor = Palette.Accent,
                 checkedBorderColor = Palette.Accent,
                 uncheckedThumbColor = Palette.TextDim,

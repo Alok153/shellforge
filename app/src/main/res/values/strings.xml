@@ -771,4 +771,38 @@
     <string name="snapshots_preview_body">Side by side, with test name and timestamp.</string>
     <string name="snapshots_count">%1$d screenshots</string>
     <string name="snapshots_missing_project">That project is not inside ~/projects.</string>
+
+    <!-- Linux apps and tiled terminal workspaces. -->
+    <string name="linux_apps">Apps</string>
+    <string name="new_shell_window">Open another shell</string>
+    <string name="tile_windows">Tile terminals</string>
+    <string name="maximize_window">Maximize terminal</string>
+    <string name="terminal_controls">Terminal controls</string>
+    <string name="close_shell">Close shell</string>
+    <string name="delete_shell">Delete shell</string>
+    <string name="delete_session">Delete session</string>
+    <string name="delete_session_body">This stops the session and removes its saved entry. Project files stay on disk.</string>
+    <string name="close_shell_body">Closing stops running commands. Deleting also removes the saved shell. Project files stay on disk.</string>
+
+    <!-- Appearance, Linux environment and guided tour. -->
+    <string name="arabic_text">Arabic text and RTL · العربية</string>
+    <string name="debian_mirror">Debian mirror base URL</string>
+    <string name="mirror_save">Save mirror</string>
+    <string name="mirror_default">Use default</string>
+    <string name="mirror_saved">Saved. Run apt update in a shell to refresh packages.</string>
+    <string name="mirror_failed">Check the HTTP or HTTPS address and the Debian sources file.</string>
+    <string name="tour_replay">Setup and guided tour</string>
+    <string name="tour_welcome">Welcome to ShellForge</string>
+    <string name="tour_welcome_body">Debian is ready. Pick a theme for the app and all your terminals. You can change it later in Settings.</string>
+    <string name="tour_shell">Open your first shell</string>
+    <string name="tour_shell_body">Tap + in Projects, create a folder, then open Shell. Keep the app open while it downloads the coding tools. At the prompt, try this command to see your location and files.</string>
+    <string name="tour_tiles">Work in several shells</string>
+    <string name="tour_tiles_body">Tap + in a terminal for another shell. A number opens its saved command. Tap a tile to type there. Hide the keyboard for more room or tap the window icon to maximize.</string>
+    <string name="tour_agent">Chat with an agent</string>
+    <string name="tour_agent_body">In a project, tap + and choose an ACP agent. Sign in if prompted. Review each tool request before allowing it. Type / for commands or /new for a fresh chat.</string>
+    <string name="tour_browser">Preview a page</string>
+    <string name="tour_browser_body">Tap the globe to open the browser. With a local server running on port 5173, try the command below. You can also ask an agent to check a page in the browser.</string>
+    <string name="tour_skip">Skip</string>
+    <string name="tour_done">Done</string>
+    <string name="tour_next">Next</string>
 </resources>

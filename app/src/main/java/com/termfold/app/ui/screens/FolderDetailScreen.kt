@@ -160,6 +160,8 @@ fun FolderDetailScreen(
                 end = if (wide) 26.dp else 16.dp,
             ),
         ) {
+            val numbers = folder.sessions.filter { it.acpAgentId.isBlank() }
+                .mapIndexed { index, session -> session.id to index + 1 }.toMap()
             items(folder.sessions, key = { it.id }) { session ->
                 val agent = registryAgents.firstOrNull { it.id == session.acpAgentId }
                 ListRow(
@@ -177,7 +179,7 @@ fun FolderDetailScreen(
                                 )
                             }
                         } else {
-                            SessionMarkCompact()
+                            SessionMarkCompact(numbers.getValue(session.id))
                         }
                     },
                     trailing = {
@@ -206,18 +208,17 @@ fun FolderDetailScreen(
     }
 }
 
-/** Session rows use the terminal mark without the folder tint. */
+/** Session rows use a number, matching the tile order in the workspace. */
 @Composable
-private fun SessionMarkCompact() {
+private fun SessionMarkCompact(index: Int) {
     Box(
         modifier = Modifier.size(46.dp),
         contentAlignment = Alignment.Center,
     ) {
-        Icon(
-            imageVector = TermFoldIcons.Terminal,
-            contentDescription = null,
-            tint = Palette.Text,
-            modifier = Modifier.size(22.dp),
+        Text(
+            index.toString().padStart(2, '0'),
+            color = Palette.Accent,
+            fontFamily = com.termfold.app.ui.theme.Mono,
         )
     }
 }

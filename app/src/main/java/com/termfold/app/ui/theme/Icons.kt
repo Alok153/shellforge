@@ -152,6 +152,30 @@ object TermFoldIcons {
             .build()
     }
 
+    /** Three horizontal lines: open the command drawer. */
+    val Menu: ImageVector by lazy {
+        ImageVector.Builder("Menu", 24.dp, 24.dp, 24f, 24f)
+            .addPath(
+                pathData = addPathNodes("M4.6,7.2 H19.4"),
+                stroke = SolidColor(Color.White),
+                strokeLineWidth = 2f,
+                strokeLineCap = StrokeCap.Round,
+            )
+            .addPath(
+                pathData = addPathNodes("M4.6,12 H19.4"),
+                stroke = SolidColor(Color.White),
+                strokeLineWidth = 2f,
+                strokeLineCap = StrokeCap.Round,
+            )
+            .addPath(
+                pathData = addPathNodes("M4.6,16.8 H15.4"),
+                stroke = SolidColor(Color.White),
+                strokeLineWidth = 2f,
+                strokeLineCap = StrokeCap.Round,
+            )
+            .build()
+    }
+
     val Back: ImageVector by lazy {
         ImageVector.Builder("Back", 24.dp, 24.dp, 24f, 24f)
             .addPath(
@@ -289,6 +313,16 @@ object TermFoldIcons {
             "M18.6,12 A6.6,6.6 0 1,1 16.4,7.1",
             "M16.9,3.9 L16.9,7.5 L13.3,7.5",
         )
+    }
+
+    /** A pointer arrow and a keyboard, for the Linux desktop controls. */
+    val Pointer: ImageVector by lazy {
+        stroked("Pointer", "M5,3 L20,13 L13,14 L10,21 Z", width = 1.8f)
+    }
+
+    val Keyboard: ImageVector by lazy {
+        stroked("Keyboard", "M2,5 H22 V19 H2 Z", "M5,9 h1 M9,9 h1 M13,9 h1 M17,9 h1",
+            "M5,12 h1 M9,12 h1 M13,12 h1 M17,12 h1", "M8,15.5 H16", width = 1.6f)
     }
 
     /** A cross: remove an attachment, dismiss. */

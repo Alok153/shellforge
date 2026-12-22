@@ -39,6 +39,12 @@ The package is `com.akn.shellforge`, built by **Forge Factory / AKN**. ShellForg
   OpenCode/Pi presets.
 - **Experimental APK sandbox.** Two isolated process slots with a RAM guard, durable logs, a
   CLI/MCP bridge and a Sandbox Preview panel; clean fallback when native hooks are unavailable.
+- **Linux desktop apps.** Install `.deb` packages, AppImages and catalog apps, run X11/Openbox
+  desktops, pin launchers to the home screen, and accelerate ARM64 graphics with VirGL.
+- **Tiled terminal workspaces.** Numbered shells share one project view in 1–4 tiles, with a
+  plain `+` shell, inline rename and command editing, and a focused-tile border.
+- **Themes and onboarding.** App-wide palettes including AMOLED, an Arabic/RTL terminal toggle,
+  a Debian mirror editor that preserves signing keys, and a replayable five-step tour.
 
 ## Free AI Hub and NVIDIA NIM
 
@@ -64,6 +70,19 @@ existing OpenCode/Pi configuration is left untouched.
 
 The strip at the top of the hub explains the three-step flow: save a key, tap `OC`/`Pi` (or copy
 the model ID), then start the new session from Folders. It can be dismissed and reopened.
+
+## Linux apps and tiled sessions
+
+**Apps** installs software from the Debian archive or a local `.deb`/AppImage, remembers an
+executable name, and opens graphical programs in their own Android task with X11, Openbox and
+touch controls. ARM64 devices use the bundled VirGL server when it works and fall back to software
+rendering otherwise; pinned apps appear on the home screen and can be removed without touching
+your files.
+
+Inside a project, terminal sessions are numbered and can share the screen in 1–4 tiles. The
+active tile has an accent border; edit or rename a session from its options menu, and use `+`
+for a plain shell. Sessions and their commands are restored with the project, and the extra keys
+bar, Arabic shaping and theme colours apply to every tile.
 
 ## Experimental APK sandbox
 

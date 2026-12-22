@@ -37,6 +37,7 @@ Apache License 2.0. The library is used unmodified and only inside `:sandbox_p0`
 | PRoot (Termux build): `libproot.so`, `libproot-loader.so` | 5.1.107.92 | GPL-2.0 | [termux/proot](https://github.com/termux/proot), packaging in [termux/termux-packages](https://github.com/termux/termux-packages/tree/master/packages/proot) |
 | talloc: `libtalloc.so` | 2.4.3 | LGPL-3.0-or-later | [samba.org/ftp/talloc](https://www.samba.org/ftp/talloc/), packaging in [termux/termux-packages](https://github.com/termux/termux-packages/tree/master/packages/libtalloc) |
 | libandroid-shmem: `libandroid-shmem.so` | 0.7 | BSD-3-Clause | [termux/libandroid-shmem](https://github.com/termux/libandroid-shmem) |
+| VirGL server and renderer: `libvirglserver.so`, `libvirglrenderer.so` (ARM64) | 1.3.0 | MIT (licenses in `assets/licenses/virglrenderer/`) | [termux-packages virglrenderer](https://github.com/termux/termux-packages/tree/master/packages/virglrenderer), [virglrenderer](https://gitlab.freedesktop.org/virgl/virglrenderer) |
 
 These are the unmodified Termux builds, taken from the packages at
 `https://packages.termux.dev/apt/termux-main/pool/main` by `tools/fetch-shell-runtime.py`. The only

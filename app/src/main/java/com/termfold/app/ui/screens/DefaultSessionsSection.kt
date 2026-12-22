@@ -245,7 +245,7 @@ private fun DefaultSessionRow(
             checked = session.enabled,
             onCheckedChange = onToggle,
             colors = SwitchDefaults.colors(
-                checkedThumbColor = Color.White,
+                checkedThumbColor = Palette.OnAccent,
                 checkedTrackColor = Palette.Accent,
                 checkedBorderColor = Palette.Accent,
                 uncheckedThumbColor = Palette.TextDim,

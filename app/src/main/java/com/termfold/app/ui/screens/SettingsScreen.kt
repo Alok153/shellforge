@@ -34,7 +34,9 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -61,6 +63,7 @@ import com.termfold.app.core.SessionKind
 import com.termfold.app.core.ShellState
 import com.termfold.app.core.SkillsMarketplace
 import com.termfold.app.shell.ShellPaths
+import com.termfold.app.shell.DebianMirror
 import com.termfold.app.ui.components.BareIconButton
 import com.termfold.app.ui.components.BottomNavSpacer
 import com.termfold.app.ui.components.GroupLabel
@@ -69,6 +72,7 @@ import com.termfold.app.ui.theme.Motion
 import com.termfold.app.ui.theme.Palette
 import com.termfold.app.ui.theme.TermFoldIcons
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
@@ -82,6 +86,7 @@ fun SettingsScreen(
     sessionCount: Int,
     defaultSessions: List<DefaultSession>,
     onRepairShell: () -> Unit,
+    onShowTour: () -> Unit,
     onToggleDefaultSession: (String, Boolean) -> Unit,
     onAddDefaultSession: (String, String, SessionKind, String) -> Unit,
     onUpdateDefaultSession: (String, String, String, SessionKind, String) -> Unit,
@@ -93,6 +98,7 @@ fun SettingsScreen(
     wide: Boolean = false,
     onMigrateShell: () -> Unit = {},
     onDataRestored: () -> Unit = {},
+    onOpenDrawer: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val status = remember(shellState) { shellStatus(context) }
@@ -157,19 +163,29 @@ fun SettingsScreen(
     LaunchedEffect(uiState.apiKeysRevealRequest) {
         if (uiState.apiKeysRevealRequest > 0) {
             uiState.apiKeysExpanded = true
-            uiState.mainScroll.animateScrollToItem(14)
+            uiState.mainScroll.animateScrollToItem(if (shellState == ShellState.READY) 12 else 11)
             uiState.apiKeysRevealRequest = 0
         }
     }
 
     when (uiState.page) {
         SettingsPage.Main -> Column(modifier = modifier.fillMaxSize()) {
-            Text(
-                text = stringResource(R.string.settings_title),
-                style = MaterialTheme.typography.titleLarge,
-                color = Palette.Text,
-                modifier = Modifier.padding(start = edge, end = edge, top = 22.dp),
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(start = edge - 10.dp, end = edge, top = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                BareIconButton(
+                    icon = TermFoldIcons.Menu,
+                    contentDescription = "Open command drawer",
+                    onClick = onOpenDrawer,
+                )
+                Text(
+                    text = stringResource(R.string.settings_title),
+                    style = MaterialTheme.typography.titleLarge,
+                    color = Palette.Text,
+                    modifier = Modifier.padding(start = 6.dp),
+                )
+            }
 
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
@@ -181,6 +197,28 @@ fun SettingsScreen(
                     bottom = 18.dp,
                 ),
             ) {
+                if (shellState == ShellState.READY) item {
+                    Row(
+                        Modifier.fillMaxWidth()
+                            .clickable(onClick = onShowTour)
+                            .padding(vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        com.termfold.app.ui.components.BrandMark(30.dp)
+                        Text(
+                            stringResource(R.string.tour_replay),
+                            Modifier.weight(1f).padding(horizontal = 12.dp),
+                            color = Palette.Text,
+                            style = MaterialTheme.typography.labelLarge,
+                        )
+                        Icon(
+                            TermFoldIcons.ChevronRight,
+                            null,
+                            tint = Palette.Accent,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                }
                 item { GroupLabel(stringResource(R.string.shell_title)) }
                 item {
                     ShellCard(
@@ -208,6 +246,10 @@ fun SettingsScreen(
                 }
 
                 item { Spacer(Modifier.height(8.dp)) }
+                item { MirrorPreference() }
+                item { com.termfold.app.linux.RepairPreference() }
+
+                item { Spacer(Modifier.height(8.dp)) }
                 item {
                     SettingsAccordion(
                         icon = TermFoldIcons.Download,
@@ -223,52 +265,6 @@ fun SettingsScreen(
                 item { Spacer(Modifier.height(18.dp)) }
                 item { GroupLabel(stringResource(R.string.settings_agents_group)) }
                 item {
-                    SettingsNavRow(
-                        icon = TermFoldIcons.Terminal,
-                        title = stringResource(R.string.default_sessions_title),
-                        subtitle = stringResource(
-                            R.string.settings_default_sessions_subtitle,
-                            defaultSessions.count { it.enabled },
-                        ),
-                    ) { uiState.page = SettingsPage.DefaultSessions }
-                }
-                item { Spacer(Modifier.height(8.dp)) }
-                item {
-                    val catalog = uiState.catalog
-                    SettingsNavRow(
-                        icon = TermFoldIcons.Sparkle,
-                        title = stringResource(R.string.free_hub_title),
-                        subtitle = if (catalog == null) {
-                            stringResource(R.string.settings_status_loading)
-                        } else {
-                            stringResource(
-                                R.string.settings_free_hub_subtitle,
-                                catalog.models.size,
-                                catalog.agents.size,
-                            )
-                        },
-                    ) { uiState.page = SettingsPage.FreeHub }
-                }
-                item { Spacer(Modifier.height(8.dp)) }
-                item {
-                    val skills = uiState.skills
-                    val available = uiState.marketplace?.candidates?.size
-                    SettingsNavRow(
-                        icon = TermFoldIcons.Book,
-                        title = stringResource(R.string.skills_title),
-                        subtitle = if (skills == null && available == null) {
-                            stringResource(R.string.settings_status_loading)
-                        } else {
-                            stringResource(
-                                R.string.settings_skills_subtitle,
-                                skills?.size ?: 0,
-                                available ?: 0,
-                            )
-                        },
-                    ) { uiState.page = SettingsPage.Skills }
-                }
-                item { Spacer(Modifier.height(8.dp)) }
-                item {
                     SettingsAccordion(
                         icon = TermFoldIcons.Key,
                         title = stringResource(R.string.env_title),
@@ -283,46 +279,13 @@ fun SettingsScreen(
                         )
                     }
                 }
-
-                item { Spacer(Modifier.height(18.dp)) }
-                item { GroupLabel(stringResource(R.string.settings_device_group)) }
-                item {
-                    val adb = uiState.adb
-                    SettingsNavRow(
-                        icon = TermFoldIcons.DevicePhone,
-                        title = stringResource(R.string.settings_adb_title),
-                        subtitle = adb.connected?.let {
-                            stringResource(R.string.settings_adb_connected, it.serial)
-                        } ?: stringResource(R.string.settings_adb_disconnected),
-                    ) { uiState.page = SettingsPage.Adb }
-                }
-                item { Spacer(Modifier.height(8.dp)) }
-                item {
-                    val bridge = uiState.androidBridgeEnabled
-                    SettingsNavRow(
-                        icon = TermFoldIcons.Terminal,
-                        title = stringResource(R.string.settings_android_testing_title),
-                        subtitle = if (bridge == null) {
-                            stringResource(R.string.settings_status_loading)
-                        } else {
-                            stringResource(
-                                R.string.settings_android_testing_subtitle,
-                                stringResource(
-                                    if (bridge) R.string.android_testing_bridge_on
-                                    else R.string.android_testing_bridge_off,
-                                ),
-                                uiState.crashCount,
-                            )
-                        },
-                    ) { uiState.page = SettingsPage.AndroidTesting }
-                }
                 item { Spacer(Modifier.height(8.dp)) }
                 item {
                     SettingsNavRow(
-                        icon = TermFoldIcons.Shield,
-                        title = stringResource(R.string.settings_sandbox_title),
-                        subtitle = stringResource(R.string.settings_sandbox_subtitle),
-                    ) { uiState.page = SettingsPage.Sandbox }
+                        icon = TermFoldIcons.Console,
+                        title = "Dev Tools & MCP",
+                        subtitle = "Runtime, Debian mirror and agent MCP servers",
+                    ) { uiState.page = SettingsPage.DevTools }
                 }
 
                 item { Spacer(Modifier.height(18.dp)) }
@@ -348,6 +311,7 @@ fun SettingsScreen(
                 item { Spacer(Modifier.height(18.dp)) }
                 item { GroupLabel(stringResource(R.string.settings_terminal)) }
                 item { ThemePicker() }
+                item { ArabicPreference() }
 
                 item { Spacer(Modifier.height(18.dp)) }
                 item { GroupLabel(stringResource(R.string.settings_background)) }
@@ -466,6 +430,15 @@ fun SettingsScreen(
 
         SettingsPage.Sandbox -> SandboxScreen(
             onBack = { uiState.page = SettingsPage.Main },
+            wide = wide,
+        )
+
+        SettingsPage.DevTools -> DevToolsScreen(
+            shellReady = shellState == ShellState.READY,
+            onBack = { uiState.page = SettingsPage.Main },
+            onOpenAdb = { uiState.page = SettingsPage.Adb },
+            onOpenAndroidTesting = { uiState.page = SettingsPage.AndroidTesting },
+            onOpenSandbox = { uiState.page = SettingsPage.Sandbox },
             wide = wide,
         )
     }
@@ -778,9 +751,9 @@ private fun SwitchRow(
 
 /** Terminal colour schemes, each shown as a small live preview of a shell. */
 @Composable
-private fun ThemePicker() {
+internal fun ThemePicker() {
     val context = LocalContext.current
-    val current by com.termfold.app.shell.ShellTheme.current.collectAsState()
+    val current by com.termfold.app.shell.ShellTheme.current
     androidx.compose.foundation.lazy.LazyRow(
         horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(12.dp),
         contentPadding = PaddingValues(vertical = 2.dp),
@@ -929,6 +902,69 @@ private fun ShellCard(
             ActionRow(
                 items = listOf(stringResource(R.string.shell_migrate_action) to onMigrateShell)
             )
+        }
+    }
+}
+
+/** Arabic shaping in the terminal, drawn with Android's own Arabic font. */
+@Composable
+private fun ArabicPreference() {
+    val context = LocalContext.current
+    val prefs = remember { context.getSharedPreferences("terminal", android.content.Context.MODE_PRIVATE) }
+    var arabic by remember { mutableStateOf(prefs.getBoolean("arabic", false)) }
+    Row(
+        Modifier.fillMaxWidth().padding(vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(stringResource(R.string.arabic_text), Modifier.weight(1f), color = Palette.Text)
+        androidx.compose.material3.Switch(checked = arabic, onCheckedChange = {
+            arabic = it
+            prefs.edit().putBoolean("arabic", it).apply()
+            com.termfold.app.shell.TerminalHost.recolor()
+        })
+    }
+}
+
+/** The Debian archive the environment installs packages from. */
+@Composable
+private fun MirrorPreference() {
+    val context = LocalContext.current
+    var mirror by remember { mutableStateOf(DebianMirror.current(context)) }
+    var status by remember { mutableStateOf<Int?>(null) }
+    var saving by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    Column(Modifier.fillMaxWidth()) {
+        androidx.compose.material3.OutlinedTextField(
+            value = mirror,
+            onValueChange = { mirror = it; status = null },
+            label = { Text(stringResource(R.string.debian_mirror)) },
+            enabled = !saving,
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        status?.let {
+            Text(
+                stringResource(it),
+                style = MaterialTheme.typography.bodySmall,
+                color = if (status == R.string.mirror_failed) Palette.Pink else Palette.TextDim,
+            )
+        }
+        Row {
+            androidx.compose.material3.TextButton(enabled = !saving, onClick = {
+                saving = true
+                scope.launch {
+                    val ok = withContext(Dispatchers.IO) {
+                        runCatching { DebianMirror.save(context, mirror) }.isSuccess
+                    }
+                    if (ok) mirror = DebianMirror.current(context)
+                    status = if (ok) R.string.mirror_saved else R.string.mirror_failed
+                    saving = false
+                }
+            }) { Text(stringResource(R.string.mirror_save)) }
+            androidx.compose.material3.TextButton(enabled = !saving, onClick = {
+                mirror = DebianMirror.DEFAULT
+                status = null
+            }) { Text(stringResource(R.string.mirror_default)) }
         }
     }
 }

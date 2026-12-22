@@ -144,7 +144,7 @@ private const val SEARCH_LIMIT = 300
  * on a phone the same places are one tap away on the title.
  */
 @Composable
-fun FileManagerScreen(wide: Boolean, modifier: Modifier = Modifier, startGuestPath: String = HOME) {
+fun FileManagerScreen(wide: Boolean, modifier: Modifier = Modifier, startGuestPath: String = HOME, onOpenDrawer: () -> Unit = {}) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val focus = LocalFocusManager.current
@@ -434,6 +434,7 @@ fun FileManagerScreen(wide: Boolean, modifier: Modifier = Modifier, startGuestPa
                         showHidden = showHidden,
                         onShowHidden = { showHidden = it },
                         onShowSnapshots = { com.termfold.app.androidtest.UiSnapshotsRequest.show() },
+                        onOpenDrawer = onOpenDrawer,
                     )
                     androidx.compose.animation.AnimatedVisibility(
                         visible = selected.isNotEmpty(),
@@ -794,6 +795,7 @@ private fun Header(
     showHidden: Boolean,
     onShowHidden: (Boolean) -> Unit,
     onShowSnapshots: () -> Unit,
+    onOpenDrawer: () -> Unit = {},
 ) {
     var uploadMenu by remember { mutableStateOf(false) }
     var newMenu by remember { mutableStateOf(false) }
@@ -805,6 +807,7 @@ private fun Header(
             Modifier.fillMaxWidth().height(48.dp).padding(start = if (canGoUp) edge - 10.dp else edge, end = edge - 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            BareIconButton(icon = TermFoldIcons.Menu, contentDescription = "Open command drawer", onClick = onOpenDrawer)
             AnimatedVisibility(
                 visible = canGoUp,
                 enter = fadeIn(Motion.standard()) + expandHorizontally(Motion.standard()),

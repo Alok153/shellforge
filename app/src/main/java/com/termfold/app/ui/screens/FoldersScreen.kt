@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -72,6 +73,7 @@ fun FoldersScreen(
     onSearchToggle: () -> Unit,
     searchOpen: Boolean,
     onMore: () -> Unit,
+    onOpenDrawer: () -> Unit = {},
     modifier: Modifier = Modifier,
     useGrid: Boolean = false,
 ) {
@@ -94,6 +96,7 @@ fun FoldersScreen(
                 onSearchToggle = onSearchToggle,
                 searchOpen = searchOpen,
                 onMore = onMore,
+                onOpenDrawer = onOpenDrawer,
             )
         }
 
@@ -241,14 +244,21 @@ private fun HeaderBar(
     onSearchToggle: () -> Unit,
     searchOpen: Boolean,
     onMore: () -> Unit,
+    onOpenDrawer: () -> Unit = {},
 ) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(start = 20.dp, end = 12.dp, top = 8.dp),
+            .padding(start = 10.dp, end = 12.dp, top = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        com.termfold.app.ui.components.BrandMark(size = 30.dp)
+        BareIconButton(
+            icon = TermFoldIcons.Menu,
+            contentDescription = "Open command drawer",
+            onClick = onOpenDrawer,
+        )
+        Spacer(Modifier.width(4.dp))
+        com.termfold.app.ui.components.BrandMark(size = 28.dp)
 
         Spacer(Modifier.weight(1f))
 

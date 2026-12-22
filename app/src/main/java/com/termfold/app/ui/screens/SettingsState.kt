@@ -22,6 +22,7 @@ enum class SettingsPage {
     Adb,
     AndroidTesting,
     Sandbox,
+    DevTools,
 }
 
 /**

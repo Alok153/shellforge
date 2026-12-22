@@ -2,9 +2,8 @@ package com.termfold.app.shell
 
 import android.content.Context
 import com.termux.terminal.TerminalColors
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
+import androidx.compose.runtime.State
+import androidx.compose.runtime.mutableStateOf
 
 /**
  * The terminal's colour schemes.
@@ -13,6 +12,9 @@ import kotlinx.coroutines.flow.asStateFlow
  * from `TerminalColors.COLOR_SCHEME.mDefaultColors`, whose indices are fixed by the library.
  * Nothing else configures them, so the chosen scheme is written there before the first session
  * is created, and running sessions are reset onto it when the user picks another.
+ *
+ * The current theme is Compose state rather than a StateFlow: the app-wide palette is derived
+ * from it, and snapshot reads are what make every surface repaint when the scheme changes.
  */
 object ShellTheme {
 
@@ -72,6 +74,13 @@ object ShellTheme {
                 c(0xFF928374), c(0xFFFB4934), c(0xFFB8BB26), c(0xFFFABD2F), c(0xFF83A598), c(0xFFD3869B), c(0xFF8EC07C), c(0xFFEBDBB2),
             ),
         ),
+        Theme(
+            "amoled", "AMOLED", c(0xFF000000), c(0xFFF5F5F5), c(0xFF69E6BC),
+            intArrayOf(
+                c(0xFF171717), c(0xFFFF818F), c(0xFF69E6BC), c(0xFFFFD680), c(0xFF85BEFF), c(0xFFD1ABFF), c(0xFF76E4EA), c(0xFFDDDDDD),
+                c(0xFF888888), c(0xFFFFA9AD), c(0xFF95FFD1), c(0xFFFFE8AD), c(0xFFB4D9FF), c(0xFFE8CAFF), c(0xFFACF3FF), c(0xFFFFFFFF),
+            ),
+        ),
         // A light scheme whose "white" entries are dark enough to read on paper, since programs
         // assume white text is visible.
         Theme(
@@ -87,8 +96,8 @@ object ShellTheme {
     private const val PREFS = "termfold_prefs"
     private const val KEY_THEME = "terminal_theme"
 
-    private val _current = MutableStateFlow(THEMES.first())
-    val current: StateFlow<Theme> = _current.asStateFlow()
+    private val _current = mutableStateOf(THEMES.first())
+    val current: State<Theme> = _current
 
     /** Reads the saved choice and writes its colour table. Called once at app start. */
     fun init(context: Context) {

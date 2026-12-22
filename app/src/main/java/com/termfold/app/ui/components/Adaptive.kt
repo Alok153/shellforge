@@ -5,6 +5,7 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -63,6 +64,7 @@ private val RailWidth = 84.dp
 fun NavRail(
     selected: NavTab,
     onSelect: (NavTab) -> Unit,
+    onOpenDrawer: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     Column(
@@ -89,9 +91,24 @@ fun NavRail(
             .padding(vertical = 16.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        BrandMark(size = 30.dp)
+        Box(
+            modifier = Modifier
+                .size(44.dp)
+                .clip(RoundedCornerShape(14.dp))
+                .clickable(onClick = onOpenDrawer),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = com.termfold.app.ui.theme.TermFoldIcons.Menu,
+                contentDescription = "Open command drawer",
+                tint = Palette.Text,
+                modifier = Modifier.size(22.dp),
+            )
+        }
+        Spacer(Modifier.height(8.dp))
+        BrandMark(size = 28.dp)
 
-        Spacer(Modifier.height(32.dp))
+        Spacer(Modifier.height(26.dp))
 
         Column(
             verticalArrangement = Arrangement.spacedBy(6.dp),

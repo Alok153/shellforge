@@ -28,6 +28,8 @@
          installs from ShellForge the first time; the app opens that screen when needed. -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
+    <queries><package android:name="${applicationId}" /></queries>
+
     <application
         android:name=".TermFoldApp"
         android:allowBackup="false"
@@ -38,6 +40,23 @@
         android:enableOnBackInvokedCallback="true"
         android:supportsRtl="true"
         android:theme="@style/Theme.TermFold">
+
+        <!-- Opens a pinned Linux app shortcut. It only accepts a launcher ID and hands the launch
+             to the document window, so it never runs command text from an intent. -->
+        <activity
+            android:name=".linux.LinuxActivity"
+            android:exported="true"
+            android:taskAffinity=""
+            android:theme="@style/Theme.TermFold.Translucent" />
+
+        <!-- One Linux desktop or console app, in its own document task. -->
+        <activity
+            android:name=".linux.LinuxWindowActivity"
+            android:exported="false"
+            android:taskAffinity=""
+            android:hardwareAccelerated="true"
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|keyboard|density"
+            android:windowSoftInputMode="adjustNothing" />
 
         <activity
             android:name=".MainActivity"

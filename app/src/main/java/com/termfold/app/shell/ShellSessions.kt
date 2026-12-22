@@ -98,19 +98,23 @@ object ShellSessions {
      * In every case an interactive shell is started at the end, so the session is never just over.
      */
     private fun bootstrapScript(command: String, installCommand: String): String {
+        // A pipeline, assignment or compound command must be parsed by Bash. Only check a bare
+        // executable name up front (for example a missing agent preset).
+        val simple = command.matches(Regex("[a-zA-Z0-9_./+-]+"))
         val quoted = command.replace("'", "'\\''")
         val quotedInstall = installCommand.trim().replace("'", "'\\''")
         return """
             __tf_cmd='$quoted'
             __tf_bin=${'$'}{__tf_cmd%% *}
-            if ! command -v "${'$'}__tf_bin" >/dev/null 2>&1; then
+            __tf_simple=$simple
+            if [ "${'$'}__tf_simple" = true ] && ! command -v "${'$'}__tf_bin" >/dev/null 2>&1; then
               __tf_install='$quotedInstall'
               if [ -n "${'$'}__tf_install" ]; then
                 printf '\n\033[33m%s is not installed. Installing it once...\033[0m\n\n' "${'$'}__tf_bin"
                 eval "${'$'}__tf_install"
               fi
             fi
-            if command -v "${'$'}__tf_bin" >/dev/null 2>&1; then
+            if [ "${'$'}__tf_simple" = false ] || command -v "${'$'}__tf_bin" >/dev/null 2>&1; then
               eval "${'$'}__tf_cmd"
               printf '\n\033[2m%s finished. Back to the shell.\033[0m\n\n' "${'$'}__tf_bin"
             else

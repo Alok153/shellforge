@@ -349,14 +349,15 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         command: String,
         acpAgentId: String = "",
         installCommand: String = "",
-    ) {
+    ): String {
+        val sessionId = Ids.new()
         viewModelScope.launch {
             store.update { data ->
                 data.copy(
                     folders = data.folders.map { folder ->
                         if (folder.id != folderId) return@map folder
                         val session = Session(
-                            id = Ids.new(),
+                            id = sessionId,
                             name = name,
                             command = command,
                             tint = folder.sessions.size % 6,
@@ -366,6 +367,36 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                         folder.copy(sessions = folder.sessions + session)
                     }
                 )
+            }
+        }
+        return sessionId
+    }
+
+    /**
+     * Saves an edited shell or agent session. Switching between a plain shell and an ACP agent
+     * needs a new session id, because the two are displayed by different screens.
+     */
+    fun editSession(
+        folderId: String,
+        original: Session,
+        name: String,
+        command: String,
+        agent: String,
+        installCommand: String = original.installCommand,
+    ) {
+        val updated = original.copy(
+            id = if (original.acpAgentId == agent) original.id else Ids.new(),
+            name = name,
+            command = command,
+            acpAgentId = agent,
+            installCommand = installCommand,
+        )
+        viewModelScope.launch {
+            store.update { data ->
+                data.copy(folders = data.folders.map { folder ->
+                    if (folder.id != folderId) folder
+                    else folder.copy(sessions = folder.sessions.map { if (it.id == original.id) updated else it })
+                })
             }
         }
     }

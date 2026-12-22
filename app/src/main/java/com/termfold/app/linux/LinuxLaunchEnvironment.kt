@@ -1,0 +1,84 @@
+package com.termfold.app.linux
+
+import java.util.Locale
+
+/**
+ * Environment for a graphical Debian app.
+ *
+ * Android has no systemd-logind session, so GUI toolkits need a private runtime directory, X11
+ * backends forced on, and a D-Bus address that outlives a single launch. Everything here is pure
+ * data so the builder can be tested without a device.
+ */
+internal data class LinuxLaunchEnv(
+    val values: Map<String, String>,
+    val runtimeDir: String,
+    val logPath: String,
+)
+
+internal object LinuxLaunchEnvironment {
+    const val RUNTIME_DIR = "/tmp/runtime-root"
+    const val LOG_DIR = "/root/.shellforge/logs/apps"
+    const val DBUS_ADDRESS = "unix:path=$RUNTIME_DIR/bus"
+
+    private val unsafe = Regex("[^A-Za-z0-9._+-]")
+
+    fun logFileName(app: String): String {
+        val base = app.substringAfterLast('/').trim().ifBlank { "app" }
+        return unsafe.replace(base, "_").take(80) + ".log"
+    }
+
+    fun logPath(app: String): String = "$LOG_DIR/${logFileName(app)}"
+
+    /**
+     * Build the guest environment for one app. [pulseSocket] says whether a guest PulseAudio
+     * socket already exists; otherwise apps get a silent ALSA null device and SDL's dummy driver
+     * so they cannot hang or crash probing audio hardware Android does not expose.
+     */
+    fun graphical(
+        display: String,
+        auth: String,
+        dpi: Int,
+        app: String,
+        software: Boolean = false,
+        pulseSocket: Boolean = false,
+    ): LinuxLaunchEnv {
+        val scale = String.format(Locale.ROOT, "%.2f", dpi / 96.0)
+        val log = logPath(app)
+        val values = linkedMapOf(
+            "DISPLAY" to ":$display",
+            "XAUTHORITY" to auth,
+            "XDG_SESSION_TYPE" to "x11",
+            "XDG_RUNTIME_DIR" to RUNTIME_DIR,
+            "DBUS_SESSION_BUS_ADDRESS" to DBUS_ADDRESS,
+            "GDK_BACKEND" to "x11",
+            "QT_QPA_PLATFORM" to "xcb",
+            "QT_X11_NO_MITSHM" to "1",
+            "QT_FONT_DPI" to dpi.toString(),
+            "GDK_DPI_SCALE" to scale,
+            "WINIT_X11_SCALE_FACTOR" to scale,
+            "MOZ_ENABLE_WAYLAND" to "0",
+            "NO_AT_BRIDGE" to "1",
+            "LIBGL_DRI3_DISABLE" to "1",
+            "SHELLFORGE_APP_LOG" to log,
+        )
+        if (software) {
+            // Bypass VirGL and use Mesa's CPU rasterizer so a broken virtio-gpu still paints.
+            values["LIBGL_ALWAYS_SOFTWARE"] = "1"
+            values["GALLIUM_DRIVER"] = "llvmpipe"
+            values["MESA_LOADER_DRIVER_OVERRIDE"] = "llvmpipe"
+        }
+        if (pulseSocket) {
+            values["PULSE_SERVER"] = "unix:$RUNTIME_DIR/pulse/native"
+            values["PIPEWIRE_RUNTIME_DIR"] = RUNTIME_DIR
+            values["SDL_AUDIODRIVER"] = "pulseaudio"
+        } else {
+            values["ALSA_CONFIG_PATH"] = "$RUNTIME_DIR/asound.conf"
+            values["SDL_AUDIODRIVER"] = "dummy"
+        }
+        return LinuxLaunchEnv(values, RUNTIME_DIR, log)
+    }
+
+    /** Guest-path counterpart of a log path for the host-side log viewer. */
+    fun hostLog(rootfs: java.io.File, app: String): java.io.File =
+        java.io.File(rootfs, logPath(app).trimStart('/'))
+}

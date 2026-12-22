@@ -2,10 +2,12 @@ package com.termfold.app.ui.screens
 
 import android.content.Context
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -15,82 +17,105 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.ContentPaste
-import androidx.compose.material.icons.outlined.FirstPage
-import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.automirrored.outlined.KeyboardReturn
 import androidx.compose.material.icons.automirrored.outlined.KeyboardTab
 import androidx.compose.material.icons.automirrored.outlined.LastPage
+import androidx.compose.material.icons.outlined.ContentPaste
+import androidx.compose.material.icons.outlined.FirstPage
+import androidx.compose.material.icons.outlined.Image
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.sp
-import kotlinx.coroutines.launch
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.termfold.app.R
 import com.termfold.app.core.Folder
+import com.termfold.app.shell.ShellTheme
 import com.termfold.app.shell.TerminalHost
 import com.termfold.app.ui.components.BareIconButton
 import com.termfold.app.ui.components.PhysicalKeyboard
 import com.termfold.app.ui.theme.Mono
 import com.termfold.app.ui.theme.Palette
 import com.termfold.app.ui.theme.TermFoldIcons
+import kotlinx.coroutines.launch
 
 /**
  * The terminal screen: a real Debian shell rendered in-app.
  *
  * The shell is a full PTY running inside the bundled Linux environment, so full-screen TUIs such
  * as OpenCode and Pi work here directly. Nothing is handed off to another app.
+ *
+ * A folder can hold several shells. Their numbered tabs stay above the grid, and up to four
+ * running shells share the screen as tiles; the focused tile has the accent border and receives
+ * typing. The compact extra-keys bar stays underneath in every layout.
  */
 @Composable
 fun TerminalScreen(
     folder: Folder,
     sessionId: String,
-    sessionName: String,
-    initialCommand: String,
-    installCommand: String = "",
+    onNewShell: () -> String,
     onBack: () -> Unit,
     onRestart: () -> Unit,
+    onDeleteShell: ((String, String?) -> Unit)? = null,
     modifier: Modifier = Modifier,
-    wide: Boolean = false,
     filesOpen: Boolean = false,
     onToggleFiles: () -> Unit = {},
 ) {
-    val context = androidx.compose.ui.platform.LocalContext.current
+    val context = LocalContext.current
     val exited by TerminalHost.exited.collectAsStateWithLifecycle()
-    val liveTitle by TerminalHost.title.collectAsStateWithLifecycle()
     val fontSize by TerminalHost.fontSize.collectAsStateWithLifecycle()
     val generation by TerminalHost.generation.collectAsStateWithLifecycle()
+
+    val windows = remember(folder.sessions) { folder.sessions.filter { it.acpAgentId.isBlank() } }
+    var pendingShell by rememberSaveable(folder.id) { mutableStateOf<String?>(null) }
+    var selected by rememberSaveable(folder.id, sessionId) { mutableStateOf(sessionId) }
+    val active = windows.find { it.id == selected } ?: windows.find { it.id == sessionId } ?: return
+    val sessionName = active.name
+    val initialCommand = active.command
+    var maximized by rememberSaveable { mutableStateOf(false) }
+    var tools by remember { mutableStateOf(false) }
+    var sessionMenu by remember { mutableStateOf(false) }
 
     var controlDown by remember { mutableStateOf(false) }
     var altDown by remember { mutableStateOf(false) }
@@ -106,16 +131,16 @@ fun TerminalScreen(
         androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia(),
     ) { uri -> if (uri != null) TerminalHost.insertImage(context, uri) }
 
-    // Start (or adopt) the session for this folder+session pair. The spec is stable for a given
-    // entry, so returning to a live session reuses it rather than restarting PRoot. Keying by the
-    // pair is what lets several sessions of one folder keep their shells side by side.
-    val sessionKey = TerminalHost.sessionKey(folder.id, sessionId)
-    val spec = remember(folder.id, folder.path, initialCommand, installCommand, sessionName) {
+    // Start (or adopt) the session for the active tab. The spec is stable for a given entry, so
+    // returning to a live session reuses it rather than restarting PRoot. Keying by the pair is
+    // what lets several sessions of one folder keep their shells side by side.
+    val sessionKey = TerminalHost.sessionKey(folder.id, active.id)
+    val spec = remember(folder.id, folder.path, initialCommand, active.installCommand, sessionName) {
         TerminalHost.Spec(
             workspace = folder.path.takeIf { it.isNotBlank() },
             initialCommand = initialCommand,
             title = sessionName,
-            installCommand = installCommand,
+            installCommand = active.installCommand,
         )
     }
 
@@ -123,14 +148,15 @@ fun TerminalScreen(
         TerminalHost.ensureStarted(context, sessionKey, spec)
     }
 
-    // Raise the keyboard as soon as the terminal surface exists — on a phone there is no other
-    // way to type, and expecting a tap on the terminal first reads as "the keyboard is broken".
-    // Re-runs when the displayed session is replaced, and the short delay lets the screen
-    // transition finish so the IME is not raised over a screen that is still sliding in.
-    LaunchedEffect(sessionKey, generation, terminalView) {
+    // Focus immediately on a tile switch so the first keystroke reaches the new shell.
+    LaunchedEffect(sessionKey, terminalView) {
         val view = terminalView ?: return@LaunchedEffect
-        kotlinx.coroutines.delay(350)
         requestTerminalFocus(view, keyboard)
+        // A newly mounted AndroidView may not yet have a window token.
+        if (!view.isAttachedToWindow) {
+            androidx.compose.runtime.withFrameNanos { }
+            requestTerminalFocus(view, keyboard)
+        }
     }
 
     // The UI hooks are re-registered on every entry, because the previous screen may have left
@@ -152,7 +178,7 @@ fun TerminalScreen(
         currentMatch = -1
         terminalView?.let { scrollToBottom(it); requestTerminalFocus(it, keyboard) }
     }
-    LaunchedEffect(findOpen, generation) {
+    LaunchedEffect(findOpen, generation, terminalView) {
         if (!findOpen) return@LaunchedEffect
         androidx.compose.runtime.snapshotFlow { findQuery.text.toString() }.collect { q ->
             kotlinx.coroutines.delay(120)
@@ -163,13 +189,39 @@ fun TerminalScreen(
         }
     }
 
-    DisposableEffect(sessionKey) {
+    fun focus(id: String) {
+        if (id == active.id) return
+        TerminalHost.currentBridge?.setControlKey(false)
+        TerminalHost.currentBridge?.setAltKey(false)
+        TerminalHost.currentBridge?.setShiftKey(false)
+        TerminalHost.currentBridge?.setShiftLocked(false)
+        controlDown = false
+        altDown = false
+        shiftDown = false
+        shiftLocked = false
+        findOpen = false
+        matches = emptyList()
+        terminalView = null
+        selected = id
+    }
+
+    // Wait for the saved entry before switching. The original preset may run a command.
+    LaunchedEffect(windows, pendingShell) {
+        val id = pendingShell ?: return@LaunchedEffect
+        if (windows.any { it.id == id }) {
+            pendingShell = null
+            maximized = false
+            focus(id)
+        }
+    }
+
+    DisposableEffect(folder.id) {
         val host = TerminalHost
         val find = { findOpen = true }
-        host.onFindRequested = find
         val tap = { requestTerminalFocus(terminalView, keyboard) }
         val back = { onBack() }
         val shiftUsed = { shiftDown = false }
+        host.onFindRequested = find
         host.onTap = tap
         host.onBackPressed = back
         host.onShiftConsumed = shiftUsed
@@ -205,19 +257,187 @@ fun TerminalScreen(
             .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Start))
             .imePadding(),
     ) {
-        TerminalHeader(
-            title = liveTitle.ifBlank { sessionName },
-            subtitle = folder.name,
-            exited = exited,
-            previewDir = com.termfold.app.shell.Projects.guestPath(androidx.compose.ui.platform.LocalContext.current, folder.path),
-            filesOpen = filesOpen,
-            onToggleFiles = onToggleFiles,
-            findOpen = findOpen,
-            onToggleFind = { if (findOpen) closeFind() else findOpen = true },
-            onBack = onBack,
-            onRestart = onRestart,
-            onFontSize = { steps -> TerminalHost.onFontStep(steps) },
-        )
+        var closing by remember(sessionKey) { mutableStateOf(false) }
+        val running = remember(generation, windows, active) {
+            windows.filter {
+                it == active || TerminalHost.sessionFor(TerminalHost.sessionKey(folder.id, it.id))?.isRunning == true
+            }
+        }
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            val compact = maxWidth < 700.dp
+            if (closing) {
+                fun stop(delete: Boolean) {
+                    closing = false
+                    val next = windows.firstOrNull {
+                        it != active && TerminalHost.sessionFor(TerminalHost.sessionKey(folder.id, it.id))?.isRunning == true
+                    }
+                    TerminalHost.closeSession(sessionKey)
+                    if (next == null) onBack() else focus(next.id)
+                    if (delete) onDeleteShell?.invoke(active.id, next?.id)
+                }
+                AlertDialog(
+                    onDismissRequest = { closing = false },
+                    shape = androidx.compose.ui.graphics.RectangleShape,
+                    title = { Text(active.name) },
+                    text = { Text(if (onDeleteShell != null) stringResource(R.string.close_shell_body) else "This stops running commands.") },
+                    confirmButton = {
+                        TextButton(onClick = { stop(false) }) {
+                            Text(stringResource(R.string.close_shell))
+                        }
+                    },
+                    dismissButton = {
+                        Row {
+                            TextButton(onClick = { closing = false }) { Text(stringResource(android.R.string.cancel)) }
+                            if (onDeleteShell != null) TextButton(onClick = { stop(true) }) {
+                                Text(stringResource(R.string.delete_shell), color = Palette.Pink)
+                            }
+                        }
+                    },
+                )
+            }
+            val liveTitle by TerminalHost.title.collectAsStateWithLifecycle()
+            val title = if (exited) stringResource(R.string.terminal_exited)
+                else "${folder.name} / ${liveTitle.ifBlank { sessionName }}"
+            Column {
+                Row(Modifier.fillMaxWidth().height(48.dp), verticalAlignment = Alignment.CenterVertically) {
+                    BareIconButton(TermFoldIcons.Back, stringResource(R.string.cd_back), onBack)
+                    val scroll = rememberScrollState()
+                    val density = androidx.compose.ui.platform.LocalDensity.current
+                    LaunchedEffect(active, scroll.maxValue) {
+                        scroll.scrollTo(with(density) { (44 * windows.indexOf(active)).dp.roundToPx() })
+                    }
+                    Row(Modifier.weight(1f).horizontalScroll(scroll)) {
+                        windows.forEachIndexed { i, window ->
+                            Box(Modifier.size(44.dp).semantics { contentDescription = window.name }
+                                .clickable { focus(window.id) }, contentAlignment = Alignment.Center) {
+                                Text((i + 1).toString(), fontFamily = Mono, fontSize = 15.sp,
+                                    color = when {
+                                        window == active -> Palette.Accent
+                                        window in running -> Palette.Text
+                                        else -> Palette.TextFaint
+                                    })
+                                if (window == active) Box(Modifier.align(Alignment.BottomCenter)
+                                    .size(22.dp, 2.dp).background(Palette.Accent))
+                            }
+                        }
+                    }
+                    BareIconButton(TermFoldIcons.Plus, stringResource(R.string.new_shell_window), {
+                        if (pendingShell == null) pendingShell = onNewShell()
+                    })
+                    BareIconButton(TermFoldIcons.Close, stringResource(R.string.close_shell), { closing = true })
+                    if (!compact) Text(title, Modifier.weight(1f).padding(horizontal = 10.dp),
+                        fontFamily = Mono, fontSize = 13.sp, color = Palette.Text, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    if (running.size > 1) {
+                        val label = stringResource(if (maximized) R.string.tile_windows else R.string.maximize_window)
+                        Box(Modifier.size(44.dp).semantics { contentDescription = label }
+                            .clickable { maximized = !maximized }, contentAlignment = Alignment.Center) {
+                            Row(Modifier.size(20.dp, 16.dp).border(1.dp, Palette.Text), horizontalArrangement = Arrangement.Center) {
+                                if (!maximized) Box(Modifier.size(1.dp, 16.dp).background(Palette.Text))
+                            }
+                        }
+                    }
+                    if (!compact) {
+                        HeaderToggle(TermFoldIcons.Search, stringResource(R.string.terminal_find), findOpen) {
+                            if (findOpen) closeFind() else findOpen = true
+                        }
+                        PreviewButton(com.termfold.app.shell.Projects.guestPath(context, folder.path))
+                        FilesButton(open = filesOpen, onClick = onToggleFiles)
+                    }
+                    BareIconButton(TermFoldIcons.Sliders, stringResource(R.string.terminal_controls), { tools = !tools })
+                    // The session's own actions live in a top-right menu, divided into SESSION
+                    // (shell lifecycle and search) and CONFIG (layout/panel toggles).
+                    Box {
+                        BareIconButton(TermFoldIcons.More, "Session menu", { sessionMenu = true }, tint = Palette.Text)
+                        DropdownMenu(
+                            expanded = sessionMenu,
+                            onDismissRequest = { sessionMenu = false },
+                            containerColor = Palette.Card,
+                            shape = RoundedCornerShape(14.dp),
+                        ) {
+                            TerminalMenuLabel("SESSION")
+                            TerminalMenuEntry(TermFoldIcons.Plus, stringResource(R.string.new_shell_window)) {
+                                sessionMenu = false
+                                if (pendingShell == null) pendingShell = onNewShell()
+                            }
+                            TerminalMenuEntry(TermFoldIcons.Refresh, stringResource(R.string.action_restart)) {
+                                sessionMenu = false
+                                onRestart()
+                            }
+                            TerminalMenuEntry(
+                                TermFoldIcons.Search,
+                                stringResource(R.string.terminal_find),
+                            ) {
+                                sessionMenu = false
+                                if (findOpen) closeFind() else findOpen = true
+                            }
+                            TerminalMenuEntry(
+                                TermFoldIcons.Close,
+                                stringResource(R.string.close_shell),
+                                tint = Palette.Pink,
+                            ) {
+                                sessionMenu = false
+                                closing = true
+                            }
+                            HorizontalDivider(
+                                color = Palette.BorderSoft,
+                                modifier = Modifier.padding(vertical = 4.dp),
+                            )
+                            TerminalMenuLabel("CONFIG")
+                            TerminalMenuEntry(
+                                TermFoldIcons.Sliders,
+                                stringResource(R.string.terminal_controls),
+                            ) {
+                                sessionMenu = false
+                                tools = !tools
+                            }
+                            if (running.size > 1) {
+                                TerminalMenuEntry(
+                                    TermFoldIcons.Grid,
+                                    stringResource(
+                                        if (maximized) R.string.tile_windows else R.string.maximize_window
+                                    ),
+                                ) {
+                                    sessionMenu = false
+                                    maximized = !maximized
+                                }
+                            }
+                            TerminalMenuEntry(
+                                TermFoldIcons.Files,
+                                stringResource(R.string.files_toggle),
+                            ) {
+                                sessionMenu = false
+                                onToggleFiles()
+                            }
+                            TerminalMenuEntry(
+                                TermFoldIcons.Globe,
+                                stringResource(R.string.preview_title),
+                            ) {
+                                sessionMenu = false
+                                com.termfold.app.preview.Preview.open(
+                                    projectDir = com.termfold.app.shell.Projects.guestPath(context, folder.path)
+                                )
+                            }
+                        }
+                    }
+                }
+                if (compact && (tools || exited)) Text(title, Modifier.padding(start = 10.dp, bottom = 4.dp),
+                    color = if (exited) Palette.Pink else Palette.TextDim, fontFamily = Mono,
+                    fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (tools || exited) Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    if (compact) {
+                        HeaderToggle(TermFoldIcons.Search, stringResource(R.string.terminal_find), findOpen) {
+                            if (findOpen) closeFind() else findOpen = true
+                        }
+                        PreviewButton(com.termfold.app.shell.Projects.guestPath(context, folder.path))
+                        FilesButton(open = filesOpen, onClick = onToggleFiles)
+                    }
+                    ToolButton("−", { TerminalHost.onFontStep(-1) })
+                    ToolButton("+", { TerminalHost.onFontStep(1) })
+                    ToolButton(stringResource(if (exited) R.string.action_restart else R.string.action_reset), onRestart)
+                }
+            }
+        }
 
         if (findOpen) {
             TerminalFindBar(
@@ -230,21 +450,49 @@ fun TerminalScreen(
             )
         }
 
-        Box(
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth(),
-        ) {
-            EmbeddedTerminal(
-                modifier = Modifier.fillMaxSize(),
-                fontSizeSp = fontSize,
-                onReady = { view -> terminalView = view },
-                highlights = if (findOpen) matches else emptyList(),
-                currentHighlight = currentMatch,
-            )
+        BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
+            val columns = if (maxWidth >= 660.dp) 2 else 1
+            val rows = if (maxHeight >= 440.dp) 2 else 1
+            val capacity = if (maximized) 1 else columns * rows
+            val visible = running.take(capacity).toMutableList()
+            if (active !in visible) visible[visible.lastIndex] = active
+            val theme by ShellTheme.current
+            val gap = if (columns == 2) 8.dp else 4.dp
+            // Keep every tile under one parent. Moving a focused terminal into another
+            // Column during an IME resize would replace its AndroidView and reopen the IME.
+            val count = minOf(columns, visible.size)
+            val width = ((maxWidth - gap * (count + 1)) / count).coerceAtLeast(0.dp)
+            visible.forEachIndexed { index, window ->
+                val column = index % count
+                val row = index / count
+                val depth = if (column + count < visible.size) 2 else 1
+                val height = ((maxHeight - gap * (depth - 1)) / depth).coerceAtLeast(0.dp)
+                val focused = window == active
+                val id = TerminalHost.sessionKey(folder.id, window.id)
+                key(id) {
+                    Box(
+                        Modifier.offset(gap + (width + gap) * column, (height + gap) * row)
+                            .size(width, height)
+                            .border(1.dp, if (focused) Palette.Accent else Palette.Border)
+                            .padding(1.dp).background(androidx.compose.ui.graphics.Color(theme.background)),
+                    ) {
+                        EmbeddedTerminal(
+                            modifier = Modifier.fillMaxSize().padding(vertical = 3.dp),
+                            sessionKey = id,
+                            focused = focused,
+                            fontSizeSp = fontSize,
+                            onReady = { view -> terminalView = view },
+                            highlights = if (focused && findOpen) matches else emptyList(),
+                            currentHighlight = currentMatch,
+                        )
+                        if (!focused) Box(Modifier.fillMaxSize()
+                            .semantics { contentDescription = window.name }.clickable { focus(window.id) })
+                    }
+                }
+            }
         }
 
-        KeyRow(
+        if (!PhysicalKeyboard.inUse) KeyRow(
             controlDown = controlDown,
             altDown = altDown,
             shiftDown = shiftDown,
@@ -302,81 +550,45 @@ fun TerminalScreen(
     }
 }
 
-/** Header: current folder, live terminal title, and the state of the shell. */
+/** A compact menu section label inside the terminal session menu. */
 @Composable
-private fun TerminalHeader(
-    title: String,
-    subtitle: String,
-    exited: Boolean,
-    previewDir: String?,
-    filesOpen: Boolean,
-    onToggleFiles: () -> Unit,
-    findOpen: Boolean,
-    onToggleFind: () -> Unit,
-    onBack: () -> Unit,
-    onRestart: () -> Unit,
-    onFontSize: (Int) -> Unit,
+private fun TerminalMenuLabel(text: String) {
+    Text(
+        text = text,
+        modifier = Modifier.padding(start = 14.dp, end = 14.dp, top = 8.dp, bottom = 2.dp),
+        style = MaterialTheme.typography.labelSmall,
+        color = Palette.TextFaint,
+    )
+}
+
+@Composable
+private fun TerminalMenuEntry(
+    icon: ImageVector,
+    label: String,
+    tint: androidx.compose.ui.graphics.Color = Palette.Accent,
+    onClick: () -> Unit,
 ) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(start = 8.dp, end = 12.dp, top = 8.dp, bottom = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
+    DropdownMenuItem(
+        text = { Text(label, color = Palette.Text, style = MaterialTheme.typography.bodyMedium) },
+        leadingIcon = { Icon(icon, null, tint = tint, modifier = Modifier.size(18.dp)) },
+        onClick = onClick,
+    )
+}
+
+/** A compact tool button in the terminal's controls strip. */
+@Composable
+private fun ToolButton(label: String, onClick: () -> Unit, modifier: Modifier = Modifier) {
+    Box(
+        modifier = modifier
+            .background(Palette.Card)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 8.dp),
     ) {
-        BareIconButton(
-            icon = TermFoldIcons.Back,
-            contentDescription = stringResource(R.string.cd_back),
-            onClick = onBack,
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium,
+            color = Palette.Text,
         )
-        Spacer(Modifier.size(4.dp))
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.titleMedium,
-                color = Palette.Text,
-                maxLines = 1,
-            )
-            Text(
-                text = if (exited) {
-                    stringResource(R.string.terminal_exited)
-                } else {
-                    subtitle
-                },
-                style = MaterialTheme.typography.labelSmall,
-                color = if (exited) Palette.Pink else Palette.TextFaint,
-                maxLines = 1,
-            )
-        }
-        HeaderToggle(
-            icon = TermFoldIcons.Search,
-            label = stringResource(R.string.terminal_find),
-            active = findOpen,
-            onClick = onToggleFind,
-        )
-        PreviewButton(previewDir)
-        FilesButton(open = filesOpen, onClick = onToggleFiles)
-        Spacer(Modifier.size(4.dp))
-        PillButton(
-            label = "\u2212",
-            onClick = { onFontSize(-1) },
-            modifier = Modifier.padding(end = 4.dp),
-        )
-        PillButton(
-            label = "+",
-            onClick = { onFontSize(1) },
-            modifier = Modifier.padding(end = 4.dp),
-        )
-        if (exited) {
-            PillButton(
-                label = stringResource(R.string.action_restart),
-                onClick = onRestart,
-            )
-        } else {
-            PillButton(
-                label = stringResource(R.string.action_reset),
-                onClick = onRestart,
-            )
-        }
     }
 }
 

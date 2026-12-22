@@ -126,9 +126,6 @@ private val ContentMaxWidth = 680.dp
 private const val LongPasteChars = 1_200
 private const val LongPasteLines = 25
 
-/** The user's side of the conversation: a quiet raised surface, not a coloured bubble. */
-private val UserBubble = Color(0xFF1A1A1F)
-
 /**
  * The native agent interface for ACP sessions: the agent runs inside the bundled Debian
  * environment, and everything it says, thinks, and does renders as regular UI instead of
@@ -143,6 +140,7 @@ fun AgentSessionScreen(
     modifier: Modifier = Modifier,
     filesOpen: Boolean = false,
     onToggleFiles: () -> Unit = {},
+    initialDraft: String = "",
 ) {
     val context = LocalContext.current
     val key = TerminalHost.sessionKey(folder.id, sessionId)
@@ -303,6 +301,7 @@ fun AgentSessionScreen(
 
         if (state.phase == AcpPhase.READY) {
             Composer(
+                initialDraft = initialDraft,
                 agentId = resolved.id,
                 agentName = resolved.name,
                 agentBusy = state.agentBusy,
@@ -672,7 +671,7 @@ private fun UserMessageRow(item: AcpItem.UserMessage) {
                     modifier = Modifier
                         .widthIn(max = 560.dp)
                         .clip(RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp, bottomStart = 16.dp, bottomEnd = 5.dp))
-                        .background(UserBubble)
+                        .background(Palette.Card)
                         .border(
                             1.dp,
                             Palette.BorderSoft,
@@ -1140,11 +1139,11 @@ private fun PermissionDialog(
                     Spacer(Modifier.height(14.dp))
                 }
                 pending.options.forEach { option ->
-                    // Every option reads in white; only "allow once" is filled, as the default.
+                    // The filled option must contrast with the accent; the rest use body text.
                     Text(
                         text = option.name,
                         style = MaterialTheme.typography.labelLarge,
-                        color = Color.White,
+                        color = if (option.kind == "allow_once") Palette.OnAccent else Palette.Text,
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(vertical = 3.dp)
@@ -1177,6 +1176,7 @@ private fun PermissionDialog(
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun Composer(
+    initialDraft: String,
     agentId: String,
     agentName: String,
     agentBusy: Boolean,
@@ -1195,7 +1195,7 @@ private fun Composer(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val input = rememberTextFieldState()
+    val input = rememberTextFieldState(initialText = initialDraft)
     val images = remember { mutableStateListOf<AcpBlock.Image>() }
     val files = remember { mutableStateListOf<AcpBlock.TextFile>() }
     var pasteCounter by remember { mutableIntStateOf(0) }
