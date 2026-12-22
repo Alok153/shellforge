@@ -86,9 +86,11 @@ import java.util.Locale
 fun FreeAgentsHubScreen(
     defaults: List<DefaultSession>,
     onAddDefaultSession: (String, String, SessionKind, String) -> Unit,
+    onDeleteDefaultSession: (String) -> Unit = {},
     uiState: SettingsUiState,
     onBack: () -> Unit,
     onOpenApiKeys: () -> Unit = {},
+    onOpenLocalModels: (() -> Unit)? = null,
     wide: Boolean = false,
 ) {
     val context = LocalContext.current
@@ -263,6 +265,15 @@ fun FreeAgentsHubScreen(
                 }
             }
 
+            item { Spacer(Modifier.height(10.dp)) }
+            item {
+                LocalModelWiringCard(
+                    defaults = defaults,
+                    onAddDefaultSession = onAddDefaultSession,
+                    onDeleteDefaultSession = onDeleteDefaultSession,
+                    onOpenLocalModels = onOpenLocalModels,
+                )
+            }
             item { Spacer(Modifier.height(10.dp)) }
             if (!uiState.freeHubHelpDismissed) {
                 item {

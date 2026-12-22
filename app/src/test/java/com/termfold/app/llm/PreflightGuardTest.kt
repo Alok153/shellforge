@@ -1,0 +1,182 @@
+package com.termfold.app.llm
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class PreflightGuardTest {
+
+    @Test
+    fun `75 percent boundary allows exact fit and blocks one byte over`() {
+        val base = PreflightRequest(
+            modelBytes = 74_000_000L,
+            contextSize = 1000,
+            availableRamBytes = 100_000_000L,
+            availableStorageBytes = 1_000_000_000L,
+            kvBytesPerToken = 1000L,
+            runtimeOverheadBytes = 0L,
+        )
+        val exact = PreflightGuard.check(base)
+        assertEquals(1_000_000L, exact.estimatedKvBytes)
+        assertEquals(75_000_000L, exact.estimatedRamBytes)
+        assertEquals(75_000_000L, exact.ramLimitBytes)
+        assertTrue(exact.availableRamOk)
+        assertTrue(exact.canLoad)
+        assertEquals(0L, exact.ramOverLimitBytes)
+        // 75% is above the 60% warning threshold, so it warns but still allows the load.
+        assertTrue(exact.ramWarning)
+        assertNotNull(exact.warning)
+
+        val over = PreflightGuard.check(base.copy(modelBytes = 74_000_001L))
+        assertFalse(over.availableRamOk)
+        assertFalse(over.canLoad)
+        assertEquals(1L, over.ramOverLimitBytes)
+        assertNotNull(over.warning)
+        assertNotNull(over.blockReason)
+        assertTrue(over.blockReason!!.contains("75%"))
+    }
+
+    @Test
+    fun `60 percent warning keeps the load allowed`() {
+        val request = PreflightRequest(
+            modelBytes = 64_000_000L,
+            contextSize = 1000,
+            availableRamBytes = 100_000_000L,
+            availableStorageBytes = 500_000_000L,
+            kvBytesPerToken = 1000L,
+            runtimeOverheadBytes = 0L,
+        )
+        val warned = PreflightGuard.check(request)
+        assertTrue(warned.availableRamOk)
+        assertTrue(warned.canLoad)
+        assertTrue(warned.ramWarning)
+        assertNotNull(warned.warning)
+        assertNull(warned.blockReason)
+
+        // Exactly 60% is not a warning.
+        val quiet = PreflightGuard.check(request.copy(modelBytes = 59_000_000L))
+        assertTrue(quiet.availableRamOk)
+        assertFalse(quiet.ramWarning)
+        assertNull(quiet.warning)
+    }
+
+    @Test
+    fun `kv cache grows linearly with context and counts toward the RAM budget`() {
+        val small = PreflightGuard.check(
+            PreflightRequest(
+                modelBytes = 1_000_000_000L,
+                contextSize = 2048,
+                availableRamBytes = 8_000_000_000L,
+                availableStorageBytes = 8_000_000_000L,
+            ),
+        )
+        val large = PreflightGuard.check(
+            PreflightRequest(
+                modelBytes = 1_000_000_000L,
+                contextSize = 8192,
+                availableRamBytes = 8_000_000_000L,
+                availableStorageBytes = 8_000_000_000L,
+            ),
+        )
+        assertEquals(PreflightGuard.DEFAULT_KV_BYTES_PER_TOKEN * 2048, small.estimatedKvBytes)
+        assertEquals(small.estimatedKvBytes * 4, large.estimatedKvBytes)
+        assertEquals(
+            large.estimatedRamBytes,
+            large.estimatedKvBytes + 1_000_000_000L + PreflightGuard.DEFAULT_RUNTIME_OVERHEAD_BYTES,
+        )
+        assertTrue(large.estimatedRamBytes > small.estimatedRamBytes)
+    }
+
+    @Test
+    fun `free storage check includes headroom and separates download from load`() {
+        val model = 500_000_000L
+        val headroom = 100_000_000L
+        val short = PreflightGuard.check(
+            PreflightRequest(
+                modelBytes = model,
+                contextSize = 4096,
+                availableRamBytes = 16_000_000_000L,
+                availableStorageBytes = model + headroom - 1,
+                storageHeadroomBytes = headroom,
+            ),
+        )
+        assertEquals(model + headroom, short.requiredStorageBytes)
+        assertEquals(1L, short.storageShortfallBytes)
+        assertFalse(short.freeSpaceOk)
+        assertFalse(short.canDownload)
+        assertFalse(short.canLoad)
+        assertTrue(short.availableRamOk)
+        assertTrue(short.blockReason!!.contains("storage"))
+
+        val enough = PreflightGuard.check(
+            PreflightRequest(
+                modelBytes = model,
+                contextSize = 4096,
+                availableRamBytes = 16_000_000_000L,
+                availableStorageBytes = model + headroom,
+                storageHeadroomBytes = headroom,
+            ),
+        )
+        assertTrue(enough.freeSpaceOk)
+        assertTrue(enough.canDownload)
+        assertTrue(enough.canLoad)
+        assertEquals(0L, enough.storageShortfallBytes)
+    }
+
+    @Test
+    fun `low RAM blocks with a clear reason while download remains possible`() {
+        val result = PreflightGuard.check(
+            PreflightRequest(
+                modelBytes = 2_000_000_000L,
+                contextSize = 4096,
+                availableRamBytes = 2_000_000_000L,
+                availableStorageBytes = 100_000_000_000L,
+            ),
+        )
+        assertFalse(result.availableRamOk)
+        assertFalse(result.canLoad)
+        assertTrue(result.canDownload)
+        assertTrue(result.ramOverLimitBytes > 0L)
+        assertTrue(result.blockReason!!.contains("RAM"))
+    }
+
+    @Test
+    fun `negative values clamp to zero`() {
+        val result = PreflightGuard.check(
+            PreflightRequest(
+                modelBytes = -5_000L,
+                contextSize = 0,
+                availableRamBytes = -100L,
+                availableStorageBytes = -1L,
+                kvBytesPerToken = -10L,
+                runtimeOverheadBytes = -20L,
+                storageHeadroomBytes = -30L,
+            ),
+        )
+        assertEquals(0L, result.estimatedRamBytes)
+        assertEquals(0L, result.estimatedKvBytes)
+        assertEquals(0L, result.ramLimitBytes)
+        assertTrue(result.freeSpaceOk)
+    }
+
+    @Test
+    fun `per engine kv estimates are positive and llama is largest`() {
+        val llama = PreflightGuard.defaultKvBytesPerToken(EngineKind.LLAMA_CPP)
+        val litert = PreflightGuard.defaultKvBytesPerToken(EngineKind.LITERT_LM)
+        val mnn = PreflightGuard.defaultKvBytesPerToken(EngineKind.MNN)
+        assertTrue(llama > 0 && litert > 0 && mnn > 0)
+        assertTrue(llama > litert)
+        assertTrue(litert == mnn)
+    }
+
+    @Test
+    fun `formatBytes uses readable units`() {
+        assertEquals("512 B", PreflightGuard.formatBytes(512))
+        assertEquals("1.0 KB", PreflightGuard.formatBytes(1024))
+        assertEquals("2 MB", PreflightGuard.formatBytes(2L * 1024 * 1024))
+        assertEquals("1.50 GB", PreflightGuard.formatBytes(3L * 512 * 1024 * 1024))
+    }
+}

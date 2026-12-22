@@ -144,7 +144,13 @@ private const val SEARCH_LIMIT = 300
  * on a phone the same places are one tap away on the title.
  */
 @Composable
-fun FileManagerScreen(wide: Boolean, modifier: Modifier = Modifier, startGuestPath: String = HOME, onOpenDrawer: () -> Unit = {}) {
+fun FileManagerScreen(
+    wide: Boolean,
+    modifier: Modifier = Modifier,
+    startGuestPath: String = HOME,
+    onOpenDrawer: () -> Unit = {},
+    onEditorOpenChange: (Boolean) -> Unit = {},
+) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val focus = LocalFocusManager.current
@@ -166,6 +172,12 @@ fun FileManagerScreen(wide: Boolean, modifier: Modifier = Modifier, startGuestPa
     var message by remember { mutableStateOf<String?>(null) }
     var opError by remember { mutableStateOf<String?>(null) }
     var editing by remember { mutableStateOf<File?>(null) }
+    // The Files tab stays a root tab, but the built-in editor is a sub-screen: root swipes must
+    // stay off while it covers the listing, and re-arm as soon as it closes.
+    LaunchedEffect(editing != null) { onEditorOpenChange(editing != null) }
+    androidx.compose.runtime.DisposableEffect(Unit) {
+        onDispose { onEditorOpenChange(false) }
+    }
     var iconsReady by remember { mutableStateOf(FileIcons.ready) }
     var exportSource by remember { mutableStateOf<File?>(null) }
     var projects by remember { mutableStateOf<List<String>>(emptyList()) }

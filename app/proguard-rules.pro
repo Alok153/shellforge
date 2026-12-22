@@ -48,6 +48,16 @@
 -keep class com.termfold.app.sandbox.SandboxSystemServiceHooks { *; }
 -keep class com.termfold.app.sandbox.SandboxSystemServiceHooks$* { *; }
 
+# Local Models: JNI entry points are bound to exact package/class/method names, and the AIDL
+# binder crosses from the main process into the isolated :local_llm process.
+-keep class com.termfold.app.llm.nativebridge.** { *; }
+-keepclasseswithmembernames class com.termfold.app.llm.nativebridge.** {
+    native <methods>;
+}
+-keep class com.termfold.app.llm.LocalLlmService { *; }
+# LiteRT-LM loads engine/session classes reflectively inside its Android SDK.
+-keep class com.google.ai.edge.litertlm.** { *; }
+
 # Release builds drop debug and verbose logging. Agent stderr is logged at debug level and can
 # contain tokens or file contents; it also costs time on slow phones.
 -assumenosideeffects class android.util.Log {

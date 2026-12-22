@@ -28,11 +28,13 @@ class LinuxLaunchEnvironmentTest {
         assertEquals("0", env["MOZ_ENABLE_WAYLAND"])
         assertEquals("1", env["NO_AT_BRIDGE"])
         assertEquals("1", env["LIBGL_DRI3_DISABLE"])
+        assertEquals("1", env["XLIB_SKIP_ARGB_VISUALS"])
+        assertEquals("", env["AUDACITY_MODULES_PATH"])
         assertEquals("unix:path=/tmp/runtime-root/bus", env["DBUS_SESSION_BUS_ADDRESS"])
         assertEquals("dummy", env["SDL_AUDIODRIVER"])
-        assertEquals("/tmp/runtime-root/asound.conf", env["ALSA_CONFIG_PATH"])
+        assertEquals("/root/.shellforge/alsa-null.conf", env["ALSA_CONFIG_PATH"])
+        assertEquals("none", env["PULSE_SERVER"])
         assertFalse(env.containsKey("LIBGL_ALWAYS_SOFTWARE"))
-        assertFalse(env.containsKey("PULSE_SERVER"))
         assertEquals("/root/.shellforge/logs/apps/firefox-esr.log", env["SHELLFORGE_APP_LOG"])
     }
 
@@ -49,6 +51,14 @@ class LinuxLaunchEnvironmentTest {
         assertEquals("llvmpipe", env["GALLIUM_DRIVER"])
         assertEquals("llvmpipe", env["MESA_LOADER_DRIVER_OVERRIDE"])
         assertEquals("1.00", env["GDK_DPI_SCALE"])
+        assertEquals("gl,vulkan", env["GDK_DISABLE"])
+        assertEquals("disable", env["GDK_GL"])
+        assertEquals("cairo", env["GSK_RENDERER"])
+        assertEquals("x11", env["GDK_BACKEND"])
+        assertEquals("1", env["QT_X11_NO_MITSHM"])
+        assertEquals("1", env["NO_AT_BRIDGE"])
+        assertEquals("1", env["LIBGL_DRI3_DISABLE"])
+        assertEquals("1", env["XLIB_SKIP_ARGB_VISUALS"])
     }
 
     @Test
@@ -63,6 +73,7 @@ class LinuxLaunchEnvironmentTest {
         assertEquals("unix:/tmp/runtime-root/pulse/native", env["PULSE_SERVER"])
         assertEquals("/tmp/runtime-root", env["PIPEWIRE_RUNTIME_DIR"])
         assertEquals("pulseaudio", env["SDL_AUDIODRIVER"])
+        assertEquals("", env["AUDACITY_MODULES_PATH"])
         assertFalse(env.containsKey("ALSA_CONFIG_PATH"))
     }
 

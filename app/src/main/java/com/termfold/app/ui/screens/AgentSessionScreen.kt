@@ -141,6 +141,7 @@ fun AgentSessionScreen(
     filesOpen: Boolean = false,
     onToggleFiles: () -> Unit = {},
     initialDraft: String = "",
+    extraEnv: Map<String, String> = emptyMap(),
 ) {
     val context = LocalContext.current
     val key = TerminalHost.sessionKey(folder.id, sessionId)
@@ -178,7 +179,7 @@ fun AgentSessionScreen(
         return
     }
 
-    val client = remember(agentId) {
+    val client = remember(agentId, extraEnv) {
         AcpSessions.client(key) ?: AcpSessions.put(
             key,
             AcpClient(
@@ -186,6 +187,7 @@ fun AgentSessionScreen(
                 sessionKey = key,
                 agent = resolved,
                 workspaceGuestDir = guestDir,
+                extraEnv = extraEnv,
             ),
         )
     }

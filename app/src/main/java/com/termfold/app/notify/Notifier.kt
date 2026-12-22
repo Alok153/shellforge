@@ -31,15 +31,20 @@ object Notifier {
     val EXTRA_ADB_SETTINGS = "${BuildConfig.APPLICATION_ID}.extra.ADB_SETTINGS"
     val EXTRA_ANDROID_TESTING = "${BuildConfig.APPLICATION_ID}.extra.ANDROID_TESTING"
     val EXTRA_SANDBOX_LOGS = "${BuildConfig.APPLICATION_ID}.extra.SANDBOX_LOGS"
+    val EXTRA_LOCAL_MODELS = "${BuildConfig.APPLICATION_ID}.extra.LOCAL_MODELS"
 
     private const val CHANNEL_DONE = "agent_done"
     private const val CHANNEL_ATTENTION = "agent_attention"
     private const val CHANNEL_BUBBLE = "bubble"
     private const val CHANNEL_CRASH = "crash_captured"
     const val CHANNEL_RUNNING = "running"
+    const val CHANNEL_LOCAL_LLM = "local_llm"
 
     private const val BUBBLE_ID = 1001
     const val RUNNING_ID = 1002
+    const val LOCAL_MODELS_ID = 1003
+    private const val LOCAL_RECOVERY_ID = 1004
+    private const val LOCAL_RECOVERY_TAG = "local_llm_recovery"
     private const val CRASH_ID = 2001
     private const val SHORTCUT_ID = "shellforge"
 
@@ -90,6 +95,13 @@ object Notifier {
                     .apply {
                         description = context.getString(R.string.channel_running_desc)
                         setShowBadge(false)
+                    },
+                NotificationChannel(CHANNEL_LOCAL_LLM, context.getString(R.string.channel_local_llm), NotificationManager.IMPORTANCE_LOW)
+                    .apply {
+                        description = context.getString(R.string.channel_local_llm_desc)
+                        setShowBadge(false)
+                        setSound(null, null)
+                        enableVibration(false)
                     },
             ),
         )
@@ -381,6 +393,7 @@ object Notifier {
         requestCode: Int,
         adbSettings: Boolean = false,
         androidTesting: Boolean = false,
+        localModels: Boolean = false,
     ): PendingIntent {
         val intent = Intent(context, MainActivity::class.java)
             .setAction(Intent.ACTION_VIEW)
@@ -389,6 +402,8 @@ object Notifier {
             intent.putExtra(EXTRA_ADB_SETTINGS, true)
         } else if (androidTesting) {
             intent.putExtra(EXTRA_ANDROID_TESTING, true)
+        } else if (localModels) {
+            intent.putExtra(EXTRA_LOCAL_MODELS, true)
         } else if (place != null) {
             intent.putExtra(EXTRA_FOLDER, place.folderId).putExtra(EXTRA_SESSION, place.sessionId)
         }
@@ -403,6 +418,40 @@ object Notifier {
     fun placeFrom(intent: Intent?): AppPresence.Place? {
         val folder = intent?.getStringExtra(EXTRA_FOLDER) ?: return null
         return AppPresence.Place(folder, intent.getStringExtra(EXTRA_SESSION))
+    }
+
+    /**
+     * The isolated Local Models engine died (usually Android's LMKD freeing RAM while the model
+     * was resident). The model file and last load config are still on disk, so offer a one-tap
+     * reload in the notification and send taps to Settings -> Local Models for the full state.
+     */
+    fun notifyLocalModelStopped(context: Context) {
+        if (!notificationsEnabled(context) || !canNotify(context)) return
+        ensureChannels(context)
+        val reload = PendingIntent.getForegroundService(
+            context,
+            LOCAL_RECOVERY_ID,
+            Intent(context, com.termfold.app.llm.LocalLlmService::class.java)
+                .setAction(com.termfold.app.llm.LocalLlmService.ACTION_RELOAD),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val notification = NotificationCompat.Builder(context, CHANNEL_ATTENTION)
+            .setSmallIcon(R.drawable.ic_stat_termfold)
+            .setColor(0xFFFF7A2E.toInt())
+            .setContentTitle(context.getString(R.string.local_models_stopped_title))
+            .setContentText(context.getString(R.string.local_models_stopped_body))
+            .setStyle(NotificationCompat.BigTextStyle().bigText(context.getString(R.string.local_models_stopped_body)))
+            .setCategory(NotificationCompat.CATEGORY_STATUS)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setAutoCancel(true)
+            .setContentIntent(openIntent(context, null, requestCode = LOCAL_RECOVERY_ID, localModels = true))
+            .addAction(0, context.getString(R.string.local_models_reload), reload)
+            .build()
+        runCatching { NotificationManagerCompat.from(context).notify(LOCAL_RECOVERY_TAG, 0, notification) }
+    }
+
+    fun cancelLocalModelStopped(context: Context) {
+        runCatching { NotificationManagerCompat.from(context).cancel(LOCAL_RECOVERY_TAG, 0) }
     }
 
     /** Session keys are "folderId/sessionId". */

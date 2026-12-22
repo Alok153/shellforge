@@ -10,6 +10,8 @@ import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -22,6 +24,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
@@ -49,8 +52,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.pluralStringResource
@@ -82,6 +88,7 @@ import com.termfold.app.ui.theme.folderTint
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
+import kotlin.math.abs
 
 private data class DrawerCounts(
     val models: Int = 0,
@@ -95,6 +102,7 @@ private data class DrawerCounts(
     val sandboxRunning: Boolean = false,
     val runtimeReady: Int = 0,
     val apps: Int = 0,
+    val localModelsState: String = "Off",
 )
 
 private data class DrawerLoad(
@@ -132,15 +140,19 @@ internal fun CommandDrawer(
     onOpenSession: (String, String) -> Unit,
     onOpenHub: (SettingsPage) -> Unit,
     onOpenApps: () -> Unit = {},
+    onOpenUniversal: () -> Unit = {},
 ) {
     BackHandler(enabled = open) { onDismiss() }
     val context = LocalContext.current
     var query by rememberSaveable { mutableStateOf("") }
+    // Single-open accordion for the project list. Null means every project is collapsed.
+    var expandedFolderId by rememberSaveable { mutableStateOf<String?>(null) }
     var counts by remember { mutableStateOf(DrawerCounts()) }
 
     LaunchedEffect(open) {
         if (!open) {
             query = ""
+            expandedFolderId = null
             return@LaunchedEffect
         }
         val load = withContext(Dispatchers.IO) {
@@ -158,6 +170,13 @@ internal fun CommandDrawer(
                 File(rootfs, "usr/bin/python3").exists(),
                 File(rootfs, "usr/bin/git").exists(),
             ).count { it }
+            val localStatus = com.termfold.app.llm.LocalModelStore.readStatus(context)
+            val localState = when {
+                localStatus.isLoaded && com.termfold.app.llm.LocalModelStore.isWiringEnabled(context) -> "Wired"
+                localStatus.isLoaded -> "Loaded"
+                localStatus.phase == "loading" -> "Loading"
+                else -> "Offline"
+            }
             DrawerLoad(
                 counts = DrawerCounts(
                     models = catalog?.models?.size ?: 0,
@@ -171,6 +190,7 @@ internal fun CommandDrawer(
                     sandboxRunning = runCatching { SandboxRuntime.activeSlot() != null }.getOrDefault(false),
                     runtimeReady = runtime,
                     apps = apps,
+                    localModelsState = localState,
                 ),
                 catalog = catalog,
                 skills = skills,
@@ -205,6 +225,13 @@ internal fun CommandDrawer(
             detail = "${counts.agents} agents · free models",
             icon = TermFoldIcons.Sparkle,
             page = SettingsPage.FreeHub,
+        ),
+        HubCardData(
+            title = stringResource(R.string.local_models_title),
+            metric = counts.localModelsState,
+            detail = "llama.cpp · LiteRT-LM · MNN",
+            icon = TermFoldIcons.Sparkle,
+            page = SettingsPage.LocalModels,
         ),
         HubCardData(
             title = stringResource(R.string.skills_title),
@@ -269,7 +296,14 @@ internal fun CommandDrawer(
         }
     }
 
-    Box(Modifier.fillMaxSize().zIndex(8f)) {
+    // Only an open drawer listens for a drag: the closed state never reacts to an edge swipe,
+    // and an open drawer closes when dragged left.
+    Box(
+        Modifier
+            .fillMaxSize()
+            .zIndex(8f)
+            .then(if (open) Modifier.drawerCloseSwipe(onDismiss) else Modifier),
+    ) {
         AnimatedVisibility(
             visible = open,
             enter = fadeIn(tween(150)),
@@ -328,6 +362,46 @@ internal fun CommandDrawer(
                     IconButton(onClick = onDismiss) {
                         Icon(TermFoldIcons.Close, "Close command drawer", tint = Palette.TextDim)
                     }
+                }
+                Spacer(Modifier.height(6.dp))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(Palette.Card)
+                        .clickable(onClick = onOpenUniversal)
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        TermFoldIcons.Terminal,
+                        null,
+                        tint = Palette.Accent,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(Modifier.width(10.dp))
+                    Text(
+                        text = "Universal Shell",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = Palette.Text,
+                        modifier = Modifier.weight(1f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = "~ \u00B7 Debian 13",
+                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = Mono),
+                        color = Palette.TextFaint,
+                        maxLines = 1,
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Icon(
+                        TermFoldIcons.ChevronRight,
+                        "Open Universal Shell",
+                        tint = Palette.TextFaint,
+                        modifier = Modifier.size(16.dp),
+                    )
                 }
                 Spacer(Modifier.height(8.dp))
                 OutlinedTextField(
@@ -393,35 +467,40 @@ internal fun CommandDrawer(
                         )
                     }
                     shownFolders.forEach { folder ->
+                        val expanded = expandedFolderId == folder.id
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(14.dp))
-                                .background(Palette.Card)
-                                .padding(vertical = 6.dp),
+                                .background(Palette.Card),
                         ) {
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clickable { onOpenFolder(folder.id) }
-                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                    .padding(start = 12.dp, end = 2.dp, top = 4.dp, bottom = 4.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                Icon(
-                                    TermFoldIcons.Folder,
-                                    null,
-                                    tint = folderTint(folder.tint),
-                                    modifier = Modifier.size(20.dp),
-                                )
-                                Spacer(Modifier.width(10.dp))
-                                Column(Modifier.weight(1f)) {
+                                Row(
+                                    modifier = Modifier.weight(1f).padding(vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Icon(
+                                        TermFoldIcons.Folder,
+                                        null,
+                                        tint = folderTint(folder.tint),
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                    Spacer(Modifier.width(10.dp))
                                     Text(
                                         text = folder.name,
                                         style = MaterialTheme.typography.bodyMedium,
                                         color = Palette.Text,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f, fill = false),
                                     )
+                                    Spacer(Modifier.width(8.dp))
                                     Text(
                                         text = pluralStringResource(
                                             R.plurals.project_sessions,
@@ -430,50 +509,85 @@ internal fun CommandDrawer(
                                         ),
                                         style = MaterialTheme.typography.labelSmall,
                                         color = Palette.TextFaint,
+                                        fontFamily = Mono,
                                         maxLines = 1,
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(999.dp))
+                                            .background(Palette.Field)
+                                            .padding(horizontal = 7.dp, vertical = 2.dp),
                                     )
                                 }
-                                Icon(
-                                    TermFoldIcons.ChevronRight,
-                                    null,
-                                    tint = Palette.TextFaint,
-                                    modifier = Modifier.size(16.dp),
-                                )
+                                Box(
+                                    modifier = Modifier
+                                        .size(40.dp)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .clickable(
+                                            onClickLabel = if (expanded) "Collapse project" else "Expand project",
+                                        ) {
+                                            expandedFolderId = if (expanded) null else folder.id
+                                        },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(
+                                        TermFoldIcons.ChevronRight,
+                                        contentDescription = if (expanded) "Collapse ${folder.name} sessions" else "Expand ${folder.name} sessions",
+                                        tint = if (expanded) Palette.Accent else Palette.TextFaint,
+                                        modifier = Modifier
+                                            .size(17.dp)
+                                            .rotate(if (expanded) 90f else 0f),
+                                    )
+                                }
                             }
-                            folder.sessions.forEachIndexed { index, session ->
-                                Row(
+                            if (expanded) {
+                                Box(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .clickable { onOpenSession(folder.id, session.id) }
-                                        .padding(start = 40.dp, end = 12.dp, top = 6.dp, bottom = 6.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
+                                        .heightIn(max = 220.dp),
                                 ) {
-                                    Text(
-                                        text = (index + 1).toString(),
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = Palette.Accent,
-                                        fontFamily = Mono,
-                                        modifier = Modifier.width(22.dp),
-                                    )
-                                    Column(Modifier.weight(1f)) {
-                                        Text(
-                                            text = session.name,
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = Palette.Text,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                        val sub = session.command.ifBlank {
-                                            if (session.acpAgentId.isNotBlank()) "ACP agent" else "shell"
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .verticalScroll(rememberScrollState())
+                                            .padding(start = 40.dp, end = 12.dp, bottom = 8.dp),
+                                    ) {
+                                        folder.sessions.forEachIndexed { index, session ->
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .clip(RoundedCornerShape(8.dp))
+                                                    .clickable { onOpenSession(folder.id, session.id) }
+                                                    .padding(vertical = 6.dp, horizontal = 4.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                            ) {
+                                                Text(
+                                                    text = (index + 1).toString(),
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = Palette.Accent,
+                                                    fontFamily = Mono,
+                                                    modifier = Modifier.width(22.dp),
+                                                )
+                                                Column(Modifier.weight(1f)) {
+                                                    Text(
+                                                        text = session.name,
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        color = Palette.Text,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                    )
+                                                    val sub = session.command.ifBlank {
+                                                        if (session.acpAgentId.isNotBlank()) "ACP agent" else "shell"
+                                                    }
+                                                    Text(
+                                                        text = sub,
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = Palette.TextFaint,
+                                                        fontFamily = Mono,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                    )
+                                                }
+                                            }
                                         }
-                                        Text(
-                                            text = sub,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = Palette.TextFaint,
-                                            fontFamily = Mono,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
                                     }
                                 }
                             }
@@ -570,5 +684,31 @@ private fun DrawerHubCard(
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
         )
+    }
+}
+
+/**
+ * Swipe left on an open drawer to close it. Only applied while the drawer is open, so the
+ * closed state has no edge drag of its own; the root-tab swipe handles the left third.
+ */
+private fun Modifier.drawerCloseSwipe(onClose: () -> Unit): Modifier = pointerInput(onClose) {
+    val minDistance = 56.dp.toPx()
+    awaitEachGesture {
+        val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Main)
+        while (true) {
+            val event = awaitPointerEvent(PointerEventPass.Main)
+            val change = event.changes.firstOrNull { it.id == down.id } ?: break
+            if (change.isConsumed) break
+            val dx = change.position.x - down.position.x
+            val dy = change.position.y - down.position.y
+            if (abs(dx) >= minDistance && abs(dx) > abs(dy) * 1.35f) {
+                if (dx < 0f) {
+                    event.changes.forEach { it.consume() }
+                    onClose()
+                }
+                break
+            }
+            if (!change.pressed) break
+        }
     }
 }

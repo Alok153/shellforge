@@ -10,6 +10,7 @@ import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -22,7 +23,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -163,7 +166,7 @@ fun SettingsScreen(
     LaunchedEffect(uiState.apiKeysRevealRequest) {
         if (uiState.apiKeysRevealRequest > 0) {
             uiState.apiKeysExpanded = true
-            uiState.mainScroll.animateScrollToItem(if (shellState == ShellState.READY) 12 else 11)
+            uiState.mainScroll.animateScrollToItem(if (shellState == ShellState.READY) 7 else 6)
             uiState.apiKeysRevealRequest = 0
         }
     }
@@ -221,45 +224,20 @@ fun SettingsScreen(
                 }
                 item { GroupLabel(stringResource(R.string.shell_title)) }
                 item {
-                    ShellCard(
-                        status = status,
-                        shellState = shellState,
-                        onRepairShell = onRepairShell,
-                        onMigrateShell = onMigrateShell,
-                    )
+                    val ready = shellState == ShellState.READY && status.ready
+                    SettingsNavRow(
+                        icon = TermFoldIcons.Terminal,
+                        title = stringResource(R.string.shell_title),
+                        subtitle = "${stringResource(if (ready) R.string.shell_ready else R.string.shell_not_ready)} \u00B7 ${status.flavour} ${status.architecture}",
+                    ) { uiState.page = SettingsPage.LinuxEnvironment }
                 }
                 item { Spacer(Modifier.height(8.dp)) }
                 item {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(18.dp))
-                            .background(Palette.Card)
-                            .padding(horizontal = 16.dp, vertical = 3.dp),
-                    ) {
-                        StorageAccordion(
-                            reloadKey = reloadKey,
-                            expanded = uiState.storageExpanded,
-                            onExpandedChange = { uiState.storageExpanded = it },
-                        )
-                    }
-                }
-
-                item { Spacer(Modifier.height(8.dp)) }
-                item { MirrorPreference() }
-                item { com.termfold.app.linux.RepairPreference() }
-
-                item { Spacer(Modifier.height(8.dp)) }
-                item {
-                    SettingsAccordion(
+                    SettingsNavRow(
                         icon = TermFoldIcons.Download,
                         title = stringResource(R.string.update_title),
                         subtitle = stringResource(R.string.update_current, BuildConfig.VERSION_NAME),
-                        expanded = uiState.updatesExpanded,
-                        onToggle = { uiState.updatesExpanded = !uiState.updatesExpanded },
-                    ) {
-                        UpdatesCard(embedded = true)
-                    }
+                    ) { uiState.page = SettingsPage.Updates }
                 }
 
                 item { Spacer(Modifier.height(18.dp)) }
@@ -278,6 +256,14 @@ fun SettingsScreen(
                             onValuesChanged = { uiState.envValues = it },
                         )
                     }
+                }
+                item { Spacer(Modifier.height(8.dp)) }
+                item {
+                    SettingsNavRow(
+                        icon = TermFoldIcons.Sparkle,
+                        title = stringResource(R.string.local_models_title),
+                        subtitle = stringResource(R.string.local_models_nav_subtitle),
+                    ) { uiState.page = SettingsPage.LocalModels }
                 }
                 item { Spacer(Modifier.height(8.dp)) }
                 item {
@@ -399,6 +385,7 @@ fun SettingsScreen(
         SettingsPage.FreeHub -> FreeAgentsHubScreen(
             defaults = defaultSessions,
             onAddDefaultSession = onAddDefaultSession,
+            onDeleteDefaultSession = onDeleteDefaultSession,
             uiState = uiState,
             onBack = { uiState.page = SettingsPage.Main },
             onOpenApiKeys = {
@@ -406,6 +393,16 @@ fun SettingsScreen(
                 uiState.apiKeysExpanded = true
                 uiState.apiKeysRevealRequest += 1
             },
+            onOpenLocalModels = { uiState.page = SettingsPage.LocalModels },
+            wide = wide,
+        )
+
+        SettingsPage.LocalModels -> LocalModelsScreen(
+            defaults = defaultSessions,
+            onAddDefaultSession = onAddDefaultSession,
+            onDeleteDefaultSession = onDeleteDefaultSession,
+            uiState = uiState,
+            onBack = { uiState.page = SettingsPage.Main },
             wide = wide,
         )
 
@@ -432,6 +429,89 @@ fun SettingsScreen(
             onBack = { uiState.page = SettingsPage.Main },
             wide = wide,
         )
+
+        SettingsPage.LinuxEnvironment -> SettingsSubScreen(
+            title = stringResource(R.string.shell_title),
+            onBack = { uiState.page = SettingsPage.Main },
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .verticalScroll(rememberScrollState())
+                    .padding(
+                        start = if (wide) 30.dp else 16.dp,
+                        end = if (wide) 26.dp else 16.dp,
+                        top = 4.dp,
+                        bottom = 24.dp,
+                    ),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                ShellCard(
+                    status = status,
+                    shellState = shellState,
+                    onRepairShell = onRepairShell,
+                    onMigrateShell = onMigrateShell,
+                )
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(Palette.Card)
+                        .padding(horizontal = 16.dp, vertical = 3.dp),
+                ) {
+                    StorageAccordion(
+                        reloadKey = reloadKey,
+                        expanded = uiState.storageExpanded,
+                        onExpandedChange = { uiState.storageExpanded = it },
+                    )
+                }
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(Palette.Card)
+                        .padding(horizontal = 16.dp, vertical = 6.dp),
+                ) {
+                    MirrorPreference()
+                }
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(Palette.Card)
+                        .padding(horizontal = 16.dp),
+                ) {
+                    com.termfold.app.linux.RepairPreference()
+                }
+            }
+        }
+
+        SettingsPage.Updates -> SettingsSubScreen(
+            title = stringResource(R.string.update_title),
+            onBack = { uiState.page = SettingsPage.Main },
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .verticalScroll(rememberScrollState())
+                    .padding(
+                        start = if (wide) 30.dp else 16.dp,
+                        end = if (wide) 26.dp else 16.dp,
+                        top = 4.dp,
+                        bottom = 24.dp,
+                    ),
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(Palette.Card)
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                ) {
+                    UpdatesCard(embedded = true)
+                }
+            }
+        }
 
         SettingsPage.DevTools -> DevToolsScreen(
             shellReady = shellState == ShellState.READY,

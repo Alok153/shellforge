@@ -273,6 +273,11 @@ object TerminalHost : TerminalHostCallbacks {
     /** Ends the displayed session and starts a fresh one with the same spec. */
     fun restart(context: Context) {
         val key = currentKey ?: return
+        restart(context, key)
+    }
+
+    /** Ends the stored session for [key] and starts a fresh one with the same spec. */
+    fun restart(context: Context, key: String) {
         val spec = entries[key]?.spec ?: return
         destroy(key)
         open(context.applicationContext, key, spec)

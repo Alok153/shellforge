@@ -16,6 +16,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.termfold.app.acp.*
 import com.termfold.app.core.Folder
+import com.termfold.app.llm.LocalWiring
 import com.termfold.app.shell.Projects
 import com.termfold.app.shell.TerminalHost
 import com.termfold.app.ui.screens.AgentSessionScreen
@@ -100,12 +101,13 @@ internal fun RepairAction(app: String, error: String, label: String = "Ask repai
     val folder=remember(app) { Folder("repair-$app","Repair · $app", Projects.hostPath(c,"/root").path,0) }
     val session = remember(id,app) { java.util.UUID.randomUUID().toString() }
     val draft = remember(session) { repairDraft(app,error) }
+    val localEnv = remember(id, app) { LocalWiring.repairEnv(c) }
     DisposableEffect(session) {
         onDispose { AcpSessions.close(TerminalHost.sessionKey(folder.id,session)) }
     }
     Dialog(onDismissRequest={ agent=null },properties=DialogProperties(usePlatformDefaultWidth=false)) {
         Box(Modifier.fillMaxSize().background(Palette.Bg)) {
-            AgentSessionScreen(folder,session,id,onBack={ agent=null },initialDraft=draft)
+            AgentSessionScreen(folder,session,id,onBack={ agent=null },initialDraft=draft,extraEnv=localEnv)
         }
     }
 }

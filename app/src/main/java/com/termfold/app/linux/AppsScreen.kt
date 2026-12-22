@@ -20,7 +20,7 @@ import androidx.compose.ui.unit.dp
 import com.termfold.app.ui.theme.*
 
 @Composable
-fun AppsScreen(onOpenDrawer: () -> Unit = {}) {
+fun AppsScreen(onOpenDrawer: () -> Unit = {}, onSubScreenChange: (Boolean) -> Unit = {}) {
     val c = LocalContext.current
     val operation by LinuxApps.operation.collectAsState()
     val local by LinuxApps.pending.collectAsState()
@@ -41,6 +41,9 @@ fun AppsScreen(onOpenDrawer: () -> Unit = {}) {
     val launchers by produceState<Map<String, Launcher>>(emptyMap(), installed, revision) {
         value = withContext(Dispatchers.IO) { installed.associate { it.id to launcher(c, it) } }
     }
+    // The install store is a sub-screen: root-tab swipes must stop while it covers Apps.
+    LaunchedEffect(store) { onSubScreenChange(store) }
+    DisposableEffect(Unit) { onDispose { onSubScreenChange(false) } }
     if (store) {
         InstallStore(installed, busy, { store=false }, { picker.launch(arrayOf("*/*")) }, { edit=it })
     } else LazyVerticalGrid(GridCells.Adaptive(96.dp), Modifier.fillMaxSize().navigationBarsPadding(),

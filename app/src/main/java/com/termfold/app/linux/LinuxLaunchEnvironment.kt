@@ -18,6 +18,7 @@ internal data class LinuxLaunchEnv(
 internal object LinuxLaunchEnvironment {
     const val RUNTIME_DIR = "/tmp/runtime-root"
     const val LOG_DIR = "/root/.shellforge/logs/apps"
+    const val ALSA_NULL_CONF = "/root/.shellforge/alsa-null.conf"
     const val DBUS_ADDRESS = "unix:path=$RUNTIME_DIR/bus"
 
     private val unsafe = Regex("[^A-Za-z0-9._+-]")
@@ -59,6 +60,8 @@ internal object LinuxLaunchEnvironment {
             "MOZ_ENABLE_WAYLAND" to "0",
             "NO_AT_BRIDGE" to "1",
             "LIBGL_DRI3_DISABLE" to "1",
+            "XLIB_SKIP_ARGB_VISUALS" to "1",
+            "AUDACITY_MODULES_PATH" to "",
             "SHELLFORGE_APP_LOG" to log,
         )
         if (software) {
@@ -66,14 +69,23 @@ internal object LinuxLaunchEnvironment {
             values["LIBGL_ALWAYS_SOFTWARE"] = "1"
             values["GALLIUM_DRIVER"] = "llvmpipe"
             values["MESA_LOADER_DRIVER_OVERRIDE"] = "llvmpipe"
+            values["GDK_DISABLE"] = "gl,vulkan"
+            values["GDK_GL"] = "disable"
+            values["GSK_RENDERER"] = "cairo"
+            values["GDK_BACKEND"] = "x11"
+            values["QT_X11_NO_MITSHM"] = "1"
+            values["NO_AT_BRIDGE"] = "1"
+            values["LIBGL_DRI3_DISABLE"] = "1"
+            values["XLIB_SKIP_ARGB_VISUALS"] = "1"
         }
         if (pulseSocket) {
             values["PULSE_SERVER"] = "unix:$RUNTIME_DIR/pulse/native"
             values["PIPEWIRE_RUNTIME_DIR"] = RUNTIME_DIR
             values["SDL_AUDIODRIVER"] = "pulseaudio"
         } else {
-            values["ALSA_CONFIG_PATH"] = "$RUNTIME_DIR/asound.conf"
+            values["ALSA_CONFIG_PATH"] = ALSA_NULL_CONF
             values["SDL_AUDIODRIVER"] = "dummy"
+            values["PULSE_SERVER"] = "none"
         }
         return LinuxLaunchEnv(values, RUNTIME_DIR, log)
     }

@@ -135,6 +135,7 @@ class LinuxWindowActivity : ComponentActivity() {
                     // null means the desktop has not yet drawn application content.
                     var failure by remember { mutableStateOf<LaunchFailure?>(null) }
                     var status by remember { mutableStateOf<String?>(null) }
+                    var showLog by remember { mutableStateOf(false) }
                     Box(Modifier.fillMaxSize()) {
                         Column(Modifier.fillMaxSize().background(Palette.Bg)
                             .windowInsetsPadding(WindowInsets.systemBars.union(WindowInsets.displayCutout))) {
@@ -142,6 +143,10 @@ class LinuxWindowActivity : ComponentActivity() {
                                 Spacer(Modifier.width(12.dp))
                                 LauncherIcon(entry.name, app.bin, resolved, 28.dp, entry.name)
                                 Spacer(Modifier.weight(1f))
+                                TextButton(
+                                    onClick = { showLog = true },
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                ) { Text("Log", color = Palette.Text, maxLines = 1) }
                                 IconButton({ sizing=true }) { Icon(TermFoldIcons.Sliders,"Display size",tint=Palette.Text) }
                                 IconButton({
                                     pointer=!pointer
@@ -181,6 +186,9 @@ class LinuxWindowActivity : ComponentActivity() {
                                 },
                                 onDismiss = { failure = null },
                             )
+                        }
+                        if (showLog) {
+                            LaunchLogDialog(app, entry.name) { showLog = false }
                         }
                         AnimatedVisibility(visible = status == null && failure == null, enter = EnterTransition.None,
                             exit = fadeOut(tween(150))) {

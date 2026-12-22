@@ -92,7 +92,13 @@ internal object LinuxApps {
     }
 
     fun process(c: Context, script: String, vararg args: String, extraEnv: Map<String, String> = emptyMap()): Process {
-        val code = c.assets.open(script).bufferedReader().use { it.readText() }.replace("\r\n","\n")
+        val raw = c.assets.open(script).bufferedReader().use { it.readText() }.replace("\r\n","\n")
+        val code = if (script == LinuxLaunchScript.SCRIPT_ASSET) {
+            val prelude = c.assets.open(LinuxLaunchScript.PRELUDE_ASSET).bufferedReader().use { it.readText() }
+            LinuxLaunchScript.assemble(prelude, raw)
+        } else {
+            raw
+        }
         val argv = listOf("/bin/bash","-c",code,"termfold") + args
         return ProcessBuilder(ProotCommand.build(c,argv,extraEnv=extraEnv)).apply {
             environment().clear()

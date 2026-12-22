@@ -1,5 +1,6 @@
 package com.termfold.app
 
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
@@ -79,12 +80,15 @@ import com.termfold.app.core.AppViewModel
 import com.termfold.app.core.SessionPreset
 import com.termfold.app.core.ShellState
 import com.termfold.app.shell.TerminalHost
+import com.termfold.app.shell.UniversalShell
 import com.termfold.app.ui.components.BottomNav
 import com.termfold.app.ui.components.NavRail
+import com.termfold.app.ui.components.RootSwipeRouter
 import com.termfold.app.ui.components.currentWindowWidth
 import com.termfold.app.ui.components.isWide
 import com.termfold.app.ui.components.AppSurface
 import com.termfold.app.ui.components.NavTab
+import com.termfold.app.ui.components.rootTabSwipes
 import com.termfold.app.ui.screens.AgentSessionScreen
 import com.termfold.app.ui.screens.ConfirmDialog
 import com.termfold.app.ui.screens.FileManagerScreen
@@ -124,6 +128,9 @@ class MainActivity : TermFoldActivity() {
         if (intent.getBooleanExtra(com.termfold.app.notify.Notifier.EXTRA_SANDBOX_LOGS, false)) {
             com.termfold.app.sandbox.SandboxLogsRequest.request()
         }
+        if (intent.getBooleanExtra(com.termfold.app.notify.Notifier.EXTRA_LOCAL_MODELS, false)) {
+            com.termfold.app.llm.LocalModelsRequest.request()
+        }
 
         setContent {
             TermFoldTheme {
@@ -143,6 +150,9 @@ class MainActivity : TermFoldActivity() {
         }
         if (intent.getBooleanExtra(com.termfold.app.notify.Notifier.EXTRA_SANDBOX_LOGS, false)) {
             com.termfold.app.sandbox.SandboxLogsRequest.request()
+        }
+        if (intent.getBooleanExtra(com.termfold.app.notify.Notifier.EXTRA_LOCAL_MODELS, false)) {
+            com.termfold.app.llm.LocalModelsRequest.request()
         }
     }
 
@@ -194,15 +204,18 @@ open class TermFoldActivity : ComponentActivity() {
 
 
 /** Destinations. Plain state is enough for a graph this shallow. */
-private sealed interface Destination {    data object Tabs : Destination
+private sealed interface Destination {
+    data object Tabs : Destination
     data class Folder(val folderId: String) : Destination
     data class Terminal(val folderId: String, val sessionId: String) : Destination
+    data class UniversalShell(val sessionId: String = com.termfold.app.shell.UniversalShell.PRIMARY) : Destination
 }
 
 /** How deep a destination sits, used to give the transitions a consistent direction. */
 private fun Destination.depth(): Int = when (this) {
     Destination.Tabs -> 0
     is Destination.Folder -> 1
+    is Destination.UniversalShell -> 1
     is Destination.Terminal -> 2
 }
 
@@ -229,6 +242,19 @@ private sealed interface OptionsTarget {
 
     data class Folder(override val folderId: String) : OptionsTarget
     data class Session(override val folderId: String, val sessionId: String) : OptionsTarget
+}
+
+/**
+ * Restarts the standalone shell without leaving Projects. When it has never started (or was
+ * already closed) this starts it in the background so the pinned card flips to Resume.
+ */
+private fun restartUniversalShell(context: Context) {
+    val key = UniversalShell.key()
+    if (TerminalHost.sessionFor(key) != null) {
+        TerminalHost.restart(context, key)
+    } else {
+        UniversalShell.spec()?.let { TerminalHost.ensureStarted(context, key, it) }
+    }
 }
 
 @Composable
@@ -266,6 +292,12 @@ internal fun TermFoldRoot(viewModel: AppViewModel) {
                 presence.label = listOfNotNull(session?.name, folder?.name).joinToString(" \u00B7 ")
                 com.termfold.app.notify.Notifier.cancelFor(context, "${d.folderId}/${d.sessionId}")
             }
+            is Destination.UniversalShell -> {
+                // The universal shell is not part of a project, so notifications and the bubble
+                // never try to restore it from project storage.
+                presence.place = null
+                presence.label = UniversalShell.TITLE
+            }
             else -> presence.place = null
         }
     }
@@ -276,6 +308,13 @@ internal fun TermFoldRoot(viewModel: AppViewModel) {
     var previewMax by rememberSaveable { mutableStateOf(false) }
     var tab by remember { mutableStateOf(NavTab.FOLDERS) }
     var drawerOpen by rememberSaveable { mutableStateOf(false) }
+    // Whether the built-in Files editor or the Apps install store is covering the root tab;
+    // root tab swipes stay off on both sub-screens.
+    var fileEditorOpen by remember { mutableStateOf(false) }
+    var appsStoreOpen by remember { mutableStateOf(false) }
+    val universalSessions by UniversalShell.sessions.collectAsStateWithLifecycle()
+    val hostGeneration by TerminalHost.generation.collectAsStateWithLifecycle()
+    val universalRunning = remember(hostGeneration) { UniversalShell.running() }
     // Settings state lives above the tab content: the bottom bar swaps the whole screen, and the
     // catalogs, installed lists and scroll offsets must survive a trip to another tab.
     val settingsState = remember { SettingsUiState() }
@@ -310,6 +349,16 @@ internal fun TermFoldRoot(viewModel: AppViewModel) {
             tab = NavTab.SETTINGS
             settingsState.page = SettingsPage.Sandbox
             com.termfold.app.sandbox.SandboxLogsRequest.consume()
+        }
+    }
+    // Local Models notifications (dead engine recovery, unload) open Settings → Local Models.
+    val localModelsPending by com.termfold.app.llm.LocalModelsRequest.pending.collectAsStateWithLifecycle()
+    LaunchedEffect(localModelsPending) {
+        if (localModelsPending) {
+            destination = Destination.Tabs
+            tab = NavTab.SETTINGS
+            settingsState.page = SettingsPage.LocalModels
+            com.termfold.app.llm.LocalModelsRequest.consume()
         }
     }
     // UI Snapshots from Files, Preview, or the Android Testing screen.
@@ -497,6 +546,26 @@ internal fun TermFoldRoot(viewModel: AppViewModel) {
                                     WindowInsets.safeDrawing.only(
                                         WindowInsetsSides.Top + WindowInsetsSides.End
                                     )
+                                )
+                                // Horizontal swipes belong to the four root tabs only: never on
+                                // folders, terminals, the editor, the preview or sub-screens.
+                                .rootTabSwipes(
+                                    enabled = !preview.open && !fileEditorOpen && !appsStoreOpen &&
+                                        !drawerOpen &&
+                                        (tab != NavTab.SETTINGS || settingsState.page == SettingsPage.Main),
+                                    onOpenDrawer = { drawerOpen = true },
+                                    onPreviousTab = {
+                                        RootSwipeRouter.previous(tab)?.let { next ->
+                                            tab = next
+                                            if (next != NavTab.FOLDERS) searchOpen = false
+                                        }
+                                    },
+                                    onNextTab = {
+                                        RootSwipeRouter.next(tab)?.let { next ->
+                                            tab = next
+                                            if (next != NavTab.FOLDERS) searchOpen = false
+                                        }
+                                    },
                                 ),
                         ) {
                             AnimatedContent(
@@ -519,15 +588,22 @@ internal fun TermFoldRoot(viewModel: AppViewModel) {
                                     onMore = { tab = NavTab.SETTINGS },
                                     useGrid = windowWidth.isWide,
                                     onOpenDrawer = { drawerOpen = true },
+                                    onOpenUniversal = {
+                                        destination = Destination.UniversalShell(UniversalShell.PRIMARY)
+                                    },
+                                    onRestartUniversal = { restartUniversalShell(context) },
+                                    universalRunning = universalRunning,
                                 )
 
                                 NavTab.FILES -> FileManagerScreen(
                                     wide = windowWidth.isWide,
                                     onOpenDrawer = { drawerOpen = true },
+                                    onEditorOpenChange = { fileEditorOpen = it },
                                 )
 
                                 NavTab.APPS -> com.termfold.app.linux.AppsScreen(
                                     onOpenDrawer = { drawerOpen = true },
+                                    onSubScreenChange = { appsStoreOpen = it },
                                 )
 
                                 NavTab.SETTINGS -> SettingsScreen(
@@ -595,6 +671,34 @@ internal fun TermFoldRoot(viewModel: AppViewModel) {
                             },
                         )
                     }
+                }
+
+                is Destination.UniversalShell -> {
+                    val sessions = universalSessions
+                    val folder = remember(sessions) { UniversalShell.folder(sessions) }
+                    val sessionId = current.sessionId.takeIf { id -> sessions.any { it.id == id } }
+                        ?: UniversalShell.PRIMARY
+                    BackHandler { destination = Destination.Tabs }
+                    TerminalScreen(
+                        folder = folder,
+                        sessionId = sessionId,
+                        onNewShell = { UniversalShell.add() },
+                        onBack = { destination = Destination.Tabs },
+                        onRestart = { TerminalHost.restart(context) },
+                        onDeleteShell = { id, next ->
+                            UniversalShell.remove(id)
+                            if (id == current.sessionId && next != null) {
+                                destination = Destination.UniversalShell(next)
+                            }
+                        },
+                        modifier = Modifier.windowInsetsPadding(
+                            WindowInsets.safeDrawing.only(
+                                WindowInsetsSides.Top + WindowInsetsSides.End
+                            )
+                        ),
+                        filesOpen = filesOpen,
+                        onToggleFiles = { filesOpen = !filesOpen },
+                    )
                 }
 
                 is Destination.Terminal -> {
@@ -805,6 +909,10 @@ internal fun TermFoldRoot(viewModel: AppViewModel) {
             onOpenSession = { folderId, sessionId ->
                 drawerOpen = false
                 destination = Destination.Terminal(folderId, sessionId)
+            },
+            onOpenUniversal = {
+                drawerOpen = false
+                destination = Destination.UniversalShell(UniversalShell.PRIMARY)
             },
             onOpenHub = { page ->
                 drawerOpen = false

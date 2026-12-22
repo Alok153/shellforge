@@ -134,6 +134,21 @@
                 android:value="terminal sessions and coding agents running in the bundled Linux environment" />
         </service>
 
+        <!-- Local Models: an isolated engine process hosting llama.cpp, LiteRT-LM and MNN behind a
+             loopback OpenAI-compatible server. Running natively out of process means LMKD killing
+             it for RAM leaves ShellForge and its sessions alive; the persistent notification shows
+             the loaded model, engine, RSS and offers Unload / Stop. -->
+        <service
+            android:name=".llm.LocalLlmService"
+            android:exported="false"
+            android:process=":local_llm"
+            android:stopWithTask="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="on-device offline coding model inference for Local Models" />
+        </service>
+
         <!-- Experimental APK sandbox. Each slot is its own process; the bundled ARM64 runtime
              built from app/src/main/cpp is loaded inside the slot. Neither service is exported,
              and stopping a service kills its process. The service is a foreground service with

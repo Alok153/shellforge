@@ -74,6 +74,9 @@ fun FoldersScreen(
     searchOpen: Boolean,
     onMore: () -> Unit,
     onOpenDrawer: () -> Unit = {},
+    onOpenUniversal: () -> Unit = {},
+    onRestartUniversal: () -> Unit = {},
+    universalRunning: Boolean = false,
     modifier: Modifier = Modifier,
     useGrid: Boolean = false,
 ) {
@@ -97,6 +100,7 @@ fun FoldersScreen(
                 searchOpen = searchOpen,
                 onMore = onMore,
                 onOpenDrawer = onOpenDrawer,
+                onOpenUniversal = onOpenUniversal,
             )
         }
 
@@ -129,6 +133,13 @@ fun FoldersScreen(
             )
             if (useGrid) {
                 BareIconButton(
+                    icon = TermFoldIcons.Terminal,
+                    contentDescription = "Universal Shell",
+                    onClick = onOpenUniversal,
+                    tint = Palette.Accent,
+                )
+                Spacer(Modifier.size(8.dp))
+                BareIconButton(
                     icon = TermFoldIcons.Search,
                     contentDescription = androidx.compose.ui.res.stringResource(R.string.cd_search),
                     onClick = onSearchToggle,
@@ -144,7 +155,16 @@ fun FoldersScreen(
             )
         }
 
-        Spacer(Modifier.height(18.dp))
+        Spacer(Modifier.height(10.dp))
+
+        UniversalShellCard(
+            running = universalRunning,
+            onOpen = onOpenUniversal,
+            onRestart = onRestartUniversal,
+            modifier = Modifier.padding(horizontal = if (useGrid) 30.dp else 16.dp),
+        )
+
+        Spacer(Modifier.height(14.dp))
 
         when {
             visible.isEmpty() -> EmptyState(
@@ -174,6 +194,106 @@ fun FoldersScreen(
                 }
                 item { BottomNavSpacer() }
             }
+        }
+    }
+}
+
+/**
+ * Pinned at the top of Projects: the standalone shell on `~` never belongs to a project, but
+ * lives beside them so it is one tap away. When a PTY is already running in the background the
+ * card shows the orange running dot and offers to resume it, plus a restart action.
+ */
+@Composable
+private fun UniversalShellCard(
+    running: Boolean,
+    onOpen: () -> Unit,
+    onRestart: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(Palette.Card)
+            .clickable(onClick = onOpen)
+            .padding(start = 12.dp, end = 4.dp, top = 10.dp, bottom = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            modifier = Modifier
+                .size(34.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .background(Palette.Field),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = TermFoldIcons.Terminal,
+                contentDescription = null,
+                tint = Palette.Accent,
+                modifier = Modifier.size(20.dp),
+            )
+        }
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f)) {
+            Text(
+                text = "Universal Shell",
+                style = MaterialTheme.typography.bodyLarge,
+                color = Palette.Text,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (running) {
+                Row(
+                    modifier = Modifier
+                        .padding(top = 2.dp)
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(Palette.Field)
+                        .padding(horizontal = 7.dp, vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(
+                        Modifier
+                            .size(6.dp)
+                            .clip(androidx.compose.foundation.shape.CircleShape)
+                            .background(Color(0xFFFF8A3D)),
+                    )
+                    Spacer(Modifier.width(5.dp))
+                    Text(
+                        text = "Running",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Palette.TextDim,
+                        maxLines = 1,
+                    )
+                }
+            } else {
+                Text(
+                    text = "~ \u00B7 Debian 13",
+                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = Mono),
+                    color = Palette.TextFaint,
+                    maxLines = 1,
+                )
+            }
+        }
+        Text(
+            text = if (running) "Resume" else "Open",
+            style = MaterialTheme.typography.labelLarge,
+            color = Palette.Accent,
+            maxLines = 1,
+            modifier = Modifier.padding(horizontal = 4.dp),
+        )
+        Box(
+            modifier = Modifier
+                .size(36.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .clickable(onClick = onRestart),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = TermFoldIcons.Refresh,
+                contentDescription = "Restart Universal Shell",
+                tint = Palette.TextDim,
+                modifier = Modifier.size(18.dp),
+            )
         }
     }
 }
@@ -245,6 +365,7 @@ private fun HeaderBar(
     searchOpen: Boolean,
     onMore: () -> Unit,
     onOpenDrawer: () -> Unit = {},
+    onOpenUniversal: () -> Unit = {},
 ) {
     Row(
         modifier = Modifier
@@ -262,6 +383,12 @@ private fun HeaderBar(
 
         Spacer(Modifier.weight(1f))
 
+        BareIconButton(
+            icon = TermFoldIcons.Terminal,
+            contentDescription = "Universal Shell",
+            onClick = onOpenUniversal,
+            tint = Palette.Accent,
+        )
         BareIconButton(
             icon = TermFoldIcons.Search,
             contentDescription = androidx.compose.ui.res.stringResource(R.string.cd_search),

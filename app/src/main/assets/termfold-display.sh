@@ -28,15 +28,42 @@ if [ "$launch_mode" = electron ]; then
   fi
 fi
 export DISPLAY=:$display XAUTHORITY=$dir/auth
-export XDG_SESSION_TYPE=x11 GDK_BACKEND=x11 QT_QPA_PLATFORM=xcb
-export QT_X11_NO_MITSHM=1 MOZ_ENABLE_WAYLAND=0 NO_AT_BRIDGE=1 LIBGL_DRI3_DISABLE=1
+export XDG_SESSION_TYPE=x11
 umask 077
 
 if [ -z "$log" ]; then
   safe=$(basename "$bin" | tr -c 'A-Za-z0-9._+-' '_')
   log="$HOME/.shellforge/logs/apps/${safe:-app}.log"
 fi
-mkdir -p "$(dirname "$log")" 2>/dev/null || true
+APP_LOG="$log"
+mkdir -p "$(dirname "$APP_LOG")" 2>/dev/null || true
+
+started_ms=$(shellforge_now_ms)
+server=""
+monitor=""
+capture_pid=""
+openbox_pid=""
+cleanup() {
+  local code=$?
+  trap - EXIT INT TERM HUP
+  shellforge_log_exit "$code" "$(( $(shellforge_now_ms) - started_ms ))"
+  [ -z "${monitor:-}" ] || kill "$monitor" 2>/dev/null || true
+  [ -z "${capture_pid:-}" ] || kill "$capture_pid" 2>/dev/null || true
+  [ -z "${openbox_pid:-}" ] || kill "$openbox_pid" 2>/dev/null || true
+  [ -z "${server:-}" ] || kill "$server" 2>/dev/null || true
+  # Keep the final status file until the host has read it; the host removes $dir on cleanup.
+  rm -f "$dir/auth" "$dir/window.xml" "$dir/view"
+  rmdir "$dir" 2>/dev/null || true
+  exit "$code"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+trap 'exit 129' HUP
+
+# X11/GTK/wxWidgets defaults: skip ARGB visuals and the a11y bridge even outside software
+# mode; software mode additionally disables GL/Vulkan compositors and forces Cairo/llvmpipe.
+shellforge_prepare_env
 
 # Reuse one per-session D-Bus daemon across app launches instead of starting a fresh bus.
 export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
@@ -50,42 +77,22 @@ if [ -z "$buspid" ] || ! kill -0 "$buspid" 2>/dev/null || [ ! -S "$XDG_RUNTIME_D
   fi
 fi
 
-# Prefer a real PulseAudio socket when the guest provides one; otherwise give ALSA/SDL a silent
-# null fallback so apps cannot stall or crash probing unavailable Android audio hardware.
-if [ -S "$XDG_RUNTIME_DIR/pulse/native" ]; then
-  export PULSE_SERVER="unix:$XDG_RUNTIME_DIR/pulse/native" PIPEWIRE_RUNTIME_DIR="$XDG_RUNTIME_DIR" SDL_AUDIODRIVER=pulseaudio
-else
-  unset PULSE_SERVER
-  cat > "$XDG_RUNTIME_DIR/asound.conf" <<'EOF'
-pcm.!default { type null }
-ctl.!default { type null }
-EOF
-  export ALSA_CONFIG_PATH="$XDG_RUNTIME_DIR/asound.conf" SDL_AUDIODRIVER=dummy
-fi
+# Prefer a real PulseAudio socket when the guest provides one; otherwise generate the silent
+# ALSA null device at ~/.shellforge/alsa-null.conf and force SDL/dummy with no Pulse autospawn.
+shellforge_prepare_audio
 
 touch "$XAUTHORITY"
 xauth -f "$XAUTHORITY" add "$DISPLAY" . "$(od -An -N16 -tx1 /dev/urandom | tr -d '[:space:]')"
 # XDamage already identifies changed rows for the shared viewer.
 comparison=()
 if [ -x "$dir/capture" ]; then comparison=(-CompareFB 0); fi
-Xtigervnc "$DISPLAY" "${comparison[@]}" -dpi "$dpi" -FrameRate "$fps" -geometry "$geometry" -depth 24 -nolisten tcp -auth "$XAUTHORITY" \
-  -rfbport -1 -rfbunixpath "$dir/view" -rfbunixmode 0600 -SecurityTypes None -localhost -AlwaysShared -noreset >"$dir/xlog" 2>&1 &
-server=$!
-monitor=
-cleanup() {
-  kill "$server" 2>/dev/null || true
-  if [ -n "$monitor" ]; then kill "$monitor" 2>/dev/null || true; fi
-  # Keep the final status file until the host has read it; the host removes $dir on cleanup.
-  rm -f "$dir/auth" "$dir/window.xml" "$dir/view"
-  rmdir "$dir" 2>/dev/null || true
-}
-trap cleanup EXIT
-for i in {1..200}; do
-  [ -S "/tmp/.X11-unix/X$display" ] && [ -S "$dir/view" ] && break
-  kill -0 "$server" || { tail -n 5 "$dir/xlog"; exit 1; }
-  sleep .05
-done
-[ -S "$dir/view" ] || { echo "Display unavailable"; exit 1; }
+
+shellforge_start_vnc
+if ! shellforge_wait_vnc; then
+  echo "Display unavailable" >&2
+  tail -n 10 "$APP_LOG" 2>/dev/null || true
+  exit 1
+fi
 cat > "$dir/window.xml" <<'EOF'
 <openbox_config xmlns="http://openbox.org/3.4/rc">
   <applications>
@@ -94,7 +101,8 @@ cat > "$dir/window.xml" <<'EOF'
 </openbox_config>
 EOF
 if [ -x "$dir/capture" ]; then
-  (cd "$dir" && exec ./capture "${geometry%x*}" "${geometry#*x}" "$fps") >"$dir/capture.log" 2>&1 &
+  (cd "$dir" && exec ./capture "${geometry%x*}" "${geometry#*x}" "$fps") >>"$dir/capture.log" 2>&1 &
+  capture_pid=$!
 fi
 accel=software
 if [ "$software" = 1 ]; then
@@ -109,7 +117,7 @@ elif [ -S "$dir/gpu" ] && [ -x "$dir/probe" ]; then
   fi
 fi
 if [ "$accel" = software ]; then
-  export LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe MESA_LOADER_DRIVER_OVERRIDE=llvmpipe
+  shellforge_enable_software_gl
 fi
 echo "TermFoldGL: $accel"
 if [ "$launch_mode" = electron ]; then
@@ -117,7 +125,7 @@ if [ "$launch_mode" = electron ]; then
   else args+=(--use-gl=angle --use-angle=gles --ignore-gpu-blocklist --enable-gpu-rasterization)
   fi
 fi
-openbox --sm-disable --config-file "$dir/window.xml" >/dev/null 2>&1 &
+shellforge_start_openbox
 # EOF on the pipe means the Android activity closed or its process died.
 exec 3<&0
 cat <&3 >/dev/null &
@@ -143,17 +151,11 @@ case "${bin##*/}" in
     if [ "$launch_mode" = firefox ]; then client_env+=(MOZ_DISABLE_CONTENT_SANDBOX=1); fi
     ;;
 esac
-{
-  printf '\n--- %s %s ---\n' "$(date -Is 2>/dev/null || date)" "$bin"
-} >> "$log" 2>/dev/null || true
-bus_env=()
-if [ -n "${DBUS_SESSION_BUS_ADDRESS:-}" ]; then
-  bus_env=(DBUS_SESSION_BUS_ADDRESS="$DBUS_SESSION_BUS_ADDRESS")
-fi
-env "${bus_env[@]}" "${client_env[@]}" "$bin" "${args[@]}" >>"$log" 2>&1 </dev/null &
-client=$!
-started_ms=$(date +%s%3N 2>/dev/null || echo $(( $(date +%s) * 1000 )))
-now_ms() { date +%s%3N 2>/dev/null || echo $(( $(date +%s) * 1000 )); }
+started_ms=$(shellforge_now_ms)
+shellforge_clean_stale_locks
+shellforge_log_header
+shellforge_launch_app
+client_started_ms=$started_ms
 mapped() {
   local list
   if command -v xprop >/dev/null 2>&1; then
@@ -169,7 +171,7 @@ if command -v xprop >/dev/null 2>&1 || command -v xwininfo >/dev/null 2>&1; then
   (
     seen=0
     while kill -0 "$client" 2>/dev/null; do
-      elapsed=$(( $(now_ms) - started_ms ))
+      elapsed=$(( $(shellforge_now_ms) - client_started_ms ))
       if mapped; then
         if [ "$seen" = 0 ]; then
           printf 'window-mapped %s\n' "$elapsed" > "$dir/status"
@@ -182,7 +184,7 @@ if command -v xprop >/dev/null 2>&1 || command -v xwininfo >/dev/null 2>&1; then
         # Keep polling briefly so a slow first window can still clear the failure sheet.
         while kill -0 "$client" 2>/dev/null; do
           if mapped; then
-            printf 'window-mapped %s\n' "$(( $(now_ms) - started_ms ))" > "$dir/status"
+            printf 'window-mapped %s\n' "$(( $(shellforge_now_ms) - client_started_ms ))" > "$dir/status"
             exit 0
           fi
           sleep 0.2
@@ -201,9 +203,8 @@ if [ "${finished:-}" = "$client" ]; then
     kill "$monitor" 2>/dev/null || true
     wait "$monitor" 2>/dev/null || true
   fi
-  elapsed=$(( $(now_ms) - started_ms ))
+  elapsed=$(( $(shellforge_now_ms) - client_started_ms ))
   printf 'client-exit %s %s\n' "$result" "$elapsed" > "$dir/status"
-  printf -- '--- exit %s after %sms ---\n' "$result" "$elapsed" >> "$log" 2>/dev/null || true
   if [ "$result" = 0 ]; then
     : > "$dir/client-closed"
   fi

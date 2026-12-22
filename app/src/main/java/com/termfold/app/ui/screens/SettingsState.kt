@@ -23,6 +23,9 @@ enum class SettingsPage {
     AndroidTesting,
     Sandbox,
     DevTools,
+    LinuxEnvironment,
+    Updates,
+    LocalModels,
 }
 
 /**
@@ -41,6 +44,7 @@ class SettingsUiState {
     val skillsScroll = LazyListState()
     val adbScroll = LazyListState()
     val androidTestingScroll = LazyListState()
+    val localModelsScroll = LazyListState()
 
     // ADB Test Device: mode, discovery results, last target and the current connection survive
     // a trip to another tab just like the other sub-screens.

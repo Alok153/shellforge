@@ -181,6 +181,7 @@ class AcpClient(
     private val sessionKey: String,
     private val agent: AcpAgent,
     private val workspaceGuestDir: String,
+    private val extraEnv: Map<String, String> = emptyMap(),
 ) {
 
     private val _state = MutableStateFlow(AcpUiState())
@@ -286,7 +287,7 @@ class AcpClient(
             argv = guestArgv,
             guestCwd = workspaceGuestDir,
             pathPrefix = AcpInstaller.pathPrefix(context, agent),
-            extraEnv = launch.env,
+            extraEnv = if (extraEnv.isEmpty()) launch.env else launch.env + extraEnv,
         )
 
         val process = ProcessBuilder(command).apply {

@@ -86,3 +86,29 @@ ShellForge does not bundle any AI agent. Agents (Claude Code, Codex, Gemini CLI,
 Devin, Pi, omp, Google Antigravity and others) are downloaded from their official sources when you
 first use them, under their own licenses and terms. All product names are trademarks of their
 respective owners; ShellForge is not affiliated with any of them.
+
+## Local Models engines (offline coding runtime)
+
+ShellForge v2.8 adds an optional, isolated (`:local_llm`) offline coding runtime with three
+engines behind one interface. All bundled native libraries are ARM64 Android builds with 16 KB
+(`0x4000`) ELF LOAD segment alignment. ShellForge does not bundle any model weights: the curated
+models in Settings → Local Models are downloaded on demand from Hugging Face under each model's
+own license (for example Apache-2.0 for Qwen2.5-Coder and the Gemma Terms of Use for Gemma), and
+imported models remain the user's own files.
+
+| Component | License | Bundled artifacts | Source |
+| --- | --- | --- | --- |
+| [llama.cpp](https://github.com/ggml-org/llama.cpp) | MIT | `libllama.so` (ARM64, CPU-only build with ARMv8.2 dotprod/i8mm; no Vulkan/OpenCL backend is compiled) | [ggml-org/llama.cpp](https://github.com/ggml-org/llama.cpp) |
+| [Google AI Edge LiteRT-LM](https://github.com/google-ai-edge/LiteRT-LM) | Apache-2.0 | `com.google.ai.edge.litertlm:litertlm-android:0.11.0` Maven artifact, including its `liblitertlm_jni.so` | [google-ai-edge/LiteRT-LM](https://github.com/google-ai-edge/LiteRT-LM) |
+| [Alibaba MNN](https://github.com/alibaba/MNN) | Apache-2.0 | `libMNN.so`, `libllm.so`, `libMNN_CL.so`, `libMNNOpenCV.so`, `libMNN_Express.so`, `libMNN_Vulkan.so`, `libMNNAudio.so` (ARM64, MNN-LLM runtime) | [alibaba/MNN](https://github.com/alibaba/MNN) |
+| Android NDK `libc++_shared.so` | Apache-2.0 with LLVM Exception | `libc++_shared.so` (C++ runtime used by the bundled native engines) | [Android NDK](https://developer.android.com/ndk) |
+
+The JNI bridges `libshellforge_llama_jni.so`, `libshellforge_mnn_jni.so` and their Kotlin
+counterparts in `com.termfold.app.llm.nativebridge` are ShellForge's own code and are licensed
+under the same Apache License 2.0 as the rest of ShellForge. They use the public C APIs of the
+libraries above; the engine libraries themselves are unmodified.
+
+The loopback OpenAI-compatible server (`127.0.0.1:11435/v1`) is ShellForge code and relies only on
+the JDK/Android networking classes. The "Use Local Model" wiring writes guest-side configuration
+files for OpenCode, Pi and Free-Pi, but those tools are not bundled with ShellForge and remain
+under their own licenses and terms.
