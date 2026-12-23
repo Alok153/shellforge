@@ -59,6 +59,7 @@ object LocalLlmErrors {
     const val SUMMARY_GENERIC = "Local model error"
     const val SUMMARY_LOAD = "Could not load the local model."
     const val SUMMARY_SERVER = "Could not start the localhost server."
+    const val NO_DIAGNOSTICS = "No native diagnostic output was captured."
 
     const val GENERIC_REASON =
         "The local engine reported an error. Open Details for the technical log."
@@ -126,15 +127,46 @@ object LocalLlmErrors {
         val reason = reasonForThrowable(throwable, fallbackReason)
         val details = throwableDetails(throwable)
             .ifBlank { sanitizeDetails(throwable?.message) }
-            .ifBlank { reason }
+            .ifBlank { NO_DIAGNOSTICS }
         return LocalLlmError(cleanSummary, reason, details)
     }
 
     /** Wraps an already-friendly message (for example a string resource) with a details log. */
     fun friendly(message: String, details: String? = null): LocalLlmError {
         val clean = sanitizeText(message).ifBlank { SUMMARY_GENERIC }
-        val cleanDetails = details?.let { sanitizeDetails(it) }.orEmpty().ifBlank { clean }
+        val cleanDetails = details?.let { sanitizeDetails(it) }.orEmpty()
+            .ifBlank { NO_DIAGNOSTICS }
         return LocalLlmError(summary = clean, reason = "", details = cleanDetails)
+    }
+
+    /**
+     * Appends real diagnostics (native note/stderr/fallback/device details) to a formatted error
+     * so the Details sheet never just repeats the summary/reason.
+     */
+    fun withDiagnostics(error: LocalLlmError, diagnostics: String?): LocalLlmError {
+        val cleanSummary = sanitizeText(error.summary).ifBlank { SUMMARY_GENERIC }
+        val cleanReason = sanitizeText(error.reason)
+        val cleanExisting = sanitizeDetails(error.details)
+        val cleanExtra = sanitizeDetails(diagnostics)
+        val existingIsDuplicate = cleanExisting.isBlank() ||
+            cleanExisting.equals(NO_DIAGNOSTICS, ignoreCase = true) ||
+            cleanExisting.equals(cleanSummary, ignoreCase = true) ||
+            cleanExisting.equals(cleanReason, ignoreCase = true) ||
+            (cleanReason.isNotBlank() && cleanExisting.equals("Reason: $cleanReason", ignoreCase = true))
+        val merged = buildString {
+            if (!existingIsDuplicate) append(cleanExisting)
+            if (cleanExtra.isNotBlank()) {
+                if (isNotEmpty()) append('\n')
+                append(cleanExtra)
+            }
+        }.trim()
+        return error.copy(
+            summary = cleanSummary,
+            reason = cleanReason,
+            details = sanitizeDetails(merged).ifBlank {
+                if (cleanReason.isNotBlank()) "Reason: $cleanReason" else NO_DIAGNOSTICS
+            },
+        )
     }
 
     /**
@@ -165,17 +197,37 @@ object LocalLlmErrors {
             val reason = (friendlySplit?.second ?: reasonForText(reasonSource, GENERIC_REASON))
                 .takeUnless { it.equals(summary, ignoreCase = true) }
                 .orEmpty()
-            val details = sanitizeDetails(combined).ifBlank { reason.ifBlank { summary } }
+            val detailSource = when {
+                !errorSensitive && detailRaw != null -> detailRaw
+                errorSensitive && detailRaw != null -> detailRaw
+                else -> combined
+            }
+            val details = sanitizeDetails(detailSource)
+                .takeUnless {
+                    it.isBlank() ||
+                        it.equals(summary, ignoreCase = true) ||
+                        (reason.isNotBlank() && it.equals(reason, ignoreCase = true))
+                }
+                .orEmpty()
+                .ifBlank { NO_DIAGNOSTICS }
             return LocalLlmError(summary, reason, details)
         }
         val summary = sanitizeText(errorRaw).ifBlank { fallback }
-        val details = sanitizeDetails(detailRaw ?: errorRaw).ifBlank { summary }
         val split = errorRaw?.let(::splitCuratedMessage)
-        return if (split != null) {
-            LocalLlmError(split.first, split.second, details)
-        } else {
-            LocalLlmError(summary, "", details)
+        val resolvedSummary = split?.first ?: summary
+        val resolvedReason = split?.second.orEmpty()
+        val distinctDetail = detailRaw?.takeIf {
+            it.trim().isNotEmpty() && !it.trim().equals(errorRaw?.trim(), ignoreCase = true)
         }
+        val cleanDetail = sanitizeDetails(distinctDetail).takeUnless {
+            // Never echo the friendly one-line summary/reason as the technical "Details" body.
+            it.isBlank() ||
+                it.equals(resolvedSummary, ignoreCase = true) ||
+                it.equals(resolvedReason, ignoreCase = true) ||
+                it.equals(errorRaw?.trim(), ignoreCase = true)
+        }.orEmpty()
+        val details = cleanDetail.ifBlank { NO_DIAGNOSTICS }
+        return LocalLlmError(resolvedSummary, resolvedReason, details)
     }
 
     /** Splits a stored friendly `summary + reason` message back into its two display lines. */

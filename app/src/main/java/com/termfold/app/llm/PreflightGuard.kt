@@ -7,6 +7,7 @@ import android.os.StatFs
 import java.io.File
 import java.util.Locale
 import kotlin.math.max
+import kotlin.math.roundToLong
 
 /**
  * Real RAM + free-storage preflight used before every model download and load.
@@ -199,20 +200,56 @@ object PreflightGuard {
         )
     }
 
+    /**
+     * Converts a `/proc/self/statm` resident-page count to MiB (shown as MB). One 4 KiB page is
+     * 4096 bytes, so the byte count must be divided by 1024 * 1024 — never by 1024 alone, which
+     * reports KiB as MB (e.g. 4.67 GB showed up as 4,893,760 MB).
+     */
+    fun residentPagesToMb(residentPages: Long, pageBytes: Long = 4096L): Double {
+        if (residentPages <= 0L || pageBytes <= 0L) return 0.0
+        return residentPages.toDouble() * pageBytes.toDouble() / (1024.0 * 1024.0)
+    }
+
+    /** Converts a KiB figure (`VmRSS`/`totalPss`) to MiB; 4,893,760 KiB -> 4,779.0625 MB. */
+    fun rssKiBToMb(rssKiB: Long): Double {
+        if (rssKiB <= 0L) return 0.0
+        return rssKiB.toDouble() / 1024.0
+    }
+
+    /** Compact MB label, e.g. 4779.0625 -> "4779 MB". */
+    fun formatRssMb(rssMb: Double): String {
+        val mb = if (rssMb.isFinite() && rssMb > 0.0) rssMb.roundToLong() else 0L
+        return "$mb MB"
+    }
+
+    /** GB label when RSS is at least 1 GiB, e.g. 4779.0625 -> "4.67 GB". */
+    fun formatRssGb(rssMb: Double): String? {
+        if (!rssMb.isFinite() || rssMb < 1024.0) return null
+        return String.format(Locale.US, "%.2f GB", rssMb / 1024.0)
+    }
+
+    /** Full telemetry label, e.g. "4779 MB · 4.67 GB". */
+    fun formatRssLabel(rssMb: Double): String =
+        listOfNotNull(formatRssMb(rssMb), formatRssGb(rssMb)).joinToString(" · ")
+
+    /** Short label for compact subtitles, e.g. "4.67 GB" or "512 MB". */
+    fun formatRssShort(rssMb: Double): String =
+        formatRssGb(rssMb) ?: formatRssMb(rssMb)
+
     /** Current process RSS in MB, preferring /proc/self/statm and falling back to Debug.MemoryInfo. */
     fun currentRssMb(): Double {
-        val pageKb = 4096L
+        val pageBytes = 4096L
         runCatching {
             val statm = File("/proc/self/statm").readText().trim().split(Regex("\\s+"))
             val residentPages = statm.getOrNull(1)?.toLongOrNull() ?: 0L
             if (residentPages > 0L) {
-                return residentPages * pageKb / 1024.0
+                return residentPagesToMb(residentPages, pageBytes)
             }
         }
         return runCatching {
             val info = Debug.MemoryInfo()
             Debug.getMemoryInfo(info)
-            info.totalPss / 1024.0
+            rssKiBToMb(info.totalPss.toLong())
         }.getOrDefault(0.0)
     }
 

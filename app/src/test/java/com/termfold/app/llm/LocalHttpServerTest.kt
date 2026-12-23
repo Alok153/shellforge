@@ -18,7 +18,14 @@ import java.nio.charset.StandardCharsets
  */
 class LocalHttpServerTest {
 
-    private data class HttpReply(val status: Int, val headers: Map<String, String>, val body: String) {
+    private data class HttpReply(
+        val status: Int,
+        val headers: Map<String, String>,
+        val bodyBytes: ByteArray,
+        val rawBytes: ByteArray,
+    ) {
+        val body: String get() = String(bodyBytes, StandardCharsets.UTF_8)
+        val contentLength: Int? get() = headers["content-length"]?.toIntOrNull()
         fun json(): JSONObject = JSONObject(body)
     }
 
@@ -99,10 +106,10 @@ class LocalHttpServerTest {
                     flush()
                 }
                 val bytes = BufferedInputStream(socket.getInputStream()).readBytes()
-                val text = String(bytes, StandardCharsets.UTF_8)
-                val split = text.indexOf("\r\n\r\n")
+                val split = indexOfHeaderTerminator(bytes)
                 assertTrue("HTTP response has headers", split > 0)
-                val headLines = text.substring(0, split).split("\r\n")
+                val headText = String(bytes, 0, split, StandardCharsets.ISO_8859_1)
+                val headLines = headText.split("\r\n")
                 val status = headLines.first().split(' ')[1].toInt()
                 val responseHeaders = LinkedHashMap<String, String>()
                 headLines.drop(1).forEach { line ->
@@ -112,9 +119,38 @@ class LocalHttpServerTest {
                             line.substring(colon + 1).trim()
                     }
                 }
-                return HttpReply(status, responseHeaders, text.substring(split + 4))
+                val bodyBytes = bytes.copyOfRange(split + 4, bytes.size)
+                return HttpReply(status, responseHeaders, bodyBytes, bytes)
             }
         }
+
+        private fun indexOfHeaderTerminator(bytes: ByteArray): Int {
+            for (i in 0..bytes.size - 4) {
+                if (bytes[i] == '\r'.code.toByte() &&
+                    bytes[i + 1] == '\n'.code.toByte() &&
+                    bytes[i + 2] == '\r'.code.toByte() &&
+                    bytes[i + 3] == '\n'.code.toByte()
+                ) {
+                    return i
+                }
+            }
+            return -1
+        }
+    }
+
+    private fun assertByteExactJson(reply: HttpReply) {
+        val length = reply.contentLength
+        assertTrue("Content-Length header is present", length != null)
+        assertEquals("Content-Length equals UTF-8 byte count", reply.bodyBytes.size, length)
+        assertEquals(
+            "Body bytes decode as the complete UTF-8 JSON payload",
+            reply.body.toByteArray(StandardCharsets.UTF_8).size,
+            reply.bodyBytes.size,
+        )
+        assertTrue("Body is a complete JSON document", reply.body.trim().startsWith("{"))
+        assertTrue("Body is a complete JSON document", reply.body.trim().endsWith("}"))
+        assertEquals("close", reply.headers["connection"])
+        reply.json()
     }
 
     @Test
@@ -454,6 +490,115 @@ class LocalHttpServerTest {
             assertFalse(message.contains("LlamaBridge"))
             assertFalse(message.contains("NoClassDefFoundError"))
             assertTrue(message.contains("native engine library"))
+        } finally {
+            fixture.close()
+        }
+    }
+
+    @Test
+    fun `http responses return complete UTF-8 JSON and SSE with exact byte Content-Length`() {
+        val longUnicode = "你好，本地模型！🚀 café naïve — " +
+            "多字节内容用于验证 Content-Length 按 UTF-8 字节数而不是字符数计算。".repeat(24)
+        val streamPieces = listOf("你好", "，本地", "模型 🚀", "！", "café")
+        val fixture = Fixture(
+            status = EngineStatus(
+                phase = "loaded",
+                engine = "llama.cpp",
+                modelId = "qwen-local-模型",
+                modelName = "Qwen 本地 🚀",
+                backend = "Adreno OpenCL",
+                backendReason = "Adreno OpenCL active",
+                backendNote = "Adreno 830",
+                contextSize = 4096,
+                tokensPerSec = 12.5,
+                rssMb = PreflightGuard.rssKiBToMb(4_893_760L),
+                availableRamMb = 3200,
+            ),
+            generated = longUnicode,
+            streamPieces = streamPieces,
+        )
+        val auth = mapOf("Authorization" to "Bearer secret-token")
+        try {
+            // GET /health: multibyte model name, accurate RSS, live backend reason.
+            val health = fixture.request("GET", "/health")
+            assertEquals(200, health.status)
+            assertByteExactJson(health)
+            assertTrue(
+                "Multibyte health body has more UTF-8 bytes than chars",
+                health.body.length < health.contentLength!!,
+            )
+            val healthJson = health.json()
+            assertEquals("Qwen 本地 🚀", healthJson.getString("model"))
+            assertEquals("qwen-local-模型", healthJson.getString("model_id"))
+            assertEquals("Adreno OpenCL active", healthJson.getString("backend_reason"))
+            assertEquals(4779.06, healthJson.getDouble("rss_mb"), 0.01)
+
+            // GET /v1/models: complete UTF-8 JSON with exact byte length.
+            val models = fixture.request("GET", "/v1/models", headers = auth)
+            assertEquals(200, models.status)
+            assertByteExactJson(models)
+            val ids = models.json().getJSONArray("data").let { arr ->
+                (0 until arr.length()).map { arr.getJSONObject(it).getString("id") }
+            }
+            assertTrue(ids.contains("qwen-local-模型"))
+            assertTrue(ids.contains("gemma-local"))
+
+            // POST /v1/chat/completions (non-streaming): long multibyte answer arrives intact.
+            val requestBody = JSONObject()
+                .put("model", "qwen-local-模型")
+                .put(
+                    "messages",
+                    org.json.JSONArray().put(JSONObject().put("role", "user").put("content", "你好")),
+                )
+                .toString()
+            val chat = fixture.request("POST", "/v1/chat/completions", requestBody, auth)
+            assertEquals(200, chat.status)
+            assertByteExactJson(chat)
+            assertTrue(chat.body.length < chat.contentLength!!)
+            val content = chat.json().getJSONArray("choices").getJSONObject(0)
+                .getJSONObject("message").getString("content")
+            assertEquals(longUnicode, content)
+            assertTrue(
+                "Content-Length covers the full multibyte content plus JSON envelope",
+                chat.contentLength!! > longUnicode.toByteArray(StandardCharsets.UTF_8).size,
+            )
+
+            // POST /v1/chat/completions (SSE): every frame is valid UTF-8 JSON and DONE is intact.
+            val streamBody = JSONObject()
+                .put("model", "qwen-local-模型")
+                .put("stream", true)
+                .put(
+                    "messages",
+                    org.json.JSONArray().put(JSONObject().put("role", "user").put("content", "流式")),
+                )
+                .toString()
+            val sse = fixture.request("POST", "/v1/chat/completions", streamBody, auth)
+            assertEquals(200, sse.status)
+            assertEquals("text/event-stream; charset=utf-8", sse.headers["content-type"])
+            assertEquals("close", sse.headers["connection"])
+            assertFalse(sse.headers.containsKey("content-length"))
+            assertTrue(sse.body.endsWith(OpenAiProtocol.SSE_DONE))
+            val frames = sse.body.split("\n\n").map { it.trim() }
+                .filter { it.startsWith("data: ") && it != OpenAiProtocol.SSE_DONE.trim() }
+            assertTrue(frames.size >= streamPieces.size + 1)
+            val deltas = frames.map { frame ->
+                JSONObject(frame.removePrefix("data: ").trim())
+                    .getJSONArray("choices").getJSONObject(0)
+                    .getJSONObject("delta")
+            }
+            assertEquals("assistant", deltas.first().getString("role"))
+            val assembled = deltas.joinToString("") { delta ->
+                if (delta.has("content") && !delta.isNull("content")) delta.getString("content") else ""
+            }
+            assertEquals(streamPieces.joinToString(""), assembled)
+            val finish = JSONObject(frames.last().removePrefix("data: ").trim())
+            assertEquals(
+                "stop",
+                finish.getJSONArray("choices").getJSONObject(0).getString("finish_reason"),
+            )
+            val rawText = String(sse.rawBytes, StandardCharsets.UTF_8)
+            assertTrue(rawText.contains("你好"))
+            assertTrue(rawText.contains("模型 🚀"))
         } finally {
             fixture.close()
         }

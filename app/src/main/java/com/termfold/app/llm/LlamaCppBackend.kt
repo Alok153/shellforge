@@ -244,6 +244,12 @@ class LlamaCppBackend : LocalEngineBackend {
             decodeTokensPerSec = decodeTokensPerSec,
             backendLabel = backendLabel,
             backendNote = backendNote.ifBlank { null },
+            backendReason = BackendReason.from(
+                engine = EngineKind.LLAMA_CPP,
+                label = backendLabel,
+                note = backendNote.ifBlank { null },
+                requested = cfg?.backend,
+            ),
         )
     }
 }

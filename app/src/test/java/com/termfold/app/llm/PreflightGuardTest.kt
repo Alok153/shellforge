@@ -281,6 +281,33 @@ class PreflightGuardTest {
     }
 
     @Test
+    fun `RSS KiB converts to accurate MB and GB labels`() {
+        val rssKiB = 4_893_760L // observed /health bug value (4.67 GB shown as 4,893,760 MB)
+        val rssMb = PreflightGuard.rssKiBToMb(rssKiB)
+        assertEquals(4779.0625, rssMb, 0.0001)
+        assertEquals("4779 MB", PreflightGuard.formatRssMb(rssMb))
+        assertEquals("4.67 GB", PreflightGuard.formatRssGb(rssMb))
+        assertEquals("4779 MB · 4.67 GB", PreflightGuard.formatRssLabel(rssMb))
+        assertEquals("4.67 GB", PreflightGuard.formatRssShort(rssMb))
+        assertEquals("512 MB", PreflightGuard.formatRssShort(512.4))
+        assertNull(PreflightGuard.formatRssGb(512.4))
+        assertEquals("0 MB", PreflightGuard.formatRssMb(-10.0))
+        assertEquals("0 MB", PreflightGuard.formatRssLabel(0.0))
+        assertEquals(0.0, PreflightGuard.rssKiBToMb(-5L), 0.0)
+        assertEquals("1024 MB · 1.00 GB", PreflightGuard.formatRssLabel(1024.0))
+    }
+
+    @Test
+    fun `resident page counts convert through bytes instead of raw pages or KiB`() {
+        // 4,893,760 KiB = 1,223,440 pages of 4 KiB = 4779.0625 MiB.
+        assertEquals(4779.0625, PreflightGuard.residentPagesToMb(1_223_440L, 4096L), 0.0001)
+        assertEquals(1.0, PreflightGuard.residentPagesToMb(256L, 4096L), 0.0001)
+        assertEquals(0.0, PreflightGuard.residentPagesToMb(0L, 4096L), 0.0)
+        assertEquals(0.0, PreflightGuard.residentPagesToMb(-1L, 4096L), 0.0)
+        assertEquals(0.0, PreflightGuard.residentPagesToMb(100L, 0L), 0.0)
+    }
+
+    @Test
     fun `large MoE is blocked without streaming and allowed with disk streaming on 12 GB`() {
         val total = 12L * 1024 * 1024 * 1024
         val model = 18L * 1024 * 1024 * 1024

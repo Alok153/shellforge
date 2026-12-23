@@ -55,6 +55,12 @@ class LocalOpenAiHandler(
             .put("available_ram_mb", status.availableRamMb ?: JSONObject.NULL)
             .put("context_size", status.contextSize)
             .put("backend", status.backend ?: JSONObject.NULL)
+            .put("backend_note", LocalLlmErrors.sanitizeText(status.backendNote).takeIf { it.isNotBlank() } ?: JSONObject.NULL)
+            .put(
+                "backend_reason",
+                LocalLlmErrors.sanitizeText(status.resolvedBackendReason())
+                    .takeIf { it.isNotBlank() } ?: JSONObject.NULL,
+            )
             .put(
                 "error",
                 LocalLlmErrors.sanitizeText(status.error).takeIf { it.isNotBlank() } ?: JSONObject.NULL,

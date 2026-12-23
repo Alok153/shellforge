@@ -234,6 +234,12 @@ class MnnLlmBackend : LocalEngineBackend {
             decodeTokensPerSec = decodeTokensPerSec,
             backendLabel = backendLabel,
             backendNote = backendNote,
+            backendReason = BackendReason.from(
+                engine = EngineKind.MNN,
+                label = backendLabel,
+                note = backendNote,
+                requested = cfg?.backend,
+            ),
         )
     }
 }

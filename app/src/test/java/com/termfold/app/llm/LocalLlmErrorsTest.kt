@@ -211,6 +211,95 @@ class LocalLlmErrorsTest {
         assertEquals(LocalModelStore.STOPPED_BY_ANDROID_MESSAGE, status.errorReport()?.summary)
     }
 
+    @Test
+    fun `details always carry real diagnostics instead of repeating summary or reason`() {
+        val empty = LocalLlmErrors.fromThrowable(null, "Could not load Qwen3.5-4B.")
+        assertEquals("Could not load Qwen3.5-4B.", empty.summary)
+        assertEquals("No native diagnostic output was captured.", empty.details)
+        assertFalse(empty.details.equals(empty.summary, ignoreCase = true))
+        assertFalse(empty.details.equals(empty.reason, ignoreCase = true))
+
+        val enriched = LocalLlmErrors.withDiagnostics(
+            empty,
+            "ggml_opencl: Adreno 830\nOpenCL buffer allocation failed; CPU fallback selected",
+        )
+        assertTrue(enriched.details.contains("ggml_opencl: Adreno 830"))
+        assertTrue(enriched.details.contains("CPU fallback selected"))
+        assertFalse(enriched.details.contains("No native diagnostic output"))
+        assertFalse(enriched.details.equals(enriched.summary, ignoreCase = true))
+        assertFalse(enriched.details.equals(enriched.reason, ignoreCase = true))
+        assertTrue(enriched.logText().contains("Details:\n"))
+        assertSanitized(enriched)
+
+        // Existing details that merely repeat the summary are dropped before new diagnostics.
+        val duplicate = LocalLlmError(
+            summary = "Could not load Qwen3.5-4B.",
+            reason = "",
+            details = "Could not load Qwen3.5-4B.",
+        )
+        val fixed = LocalLlmErrors.withDiagnostics(duplicate, "Native stderr: failed to map model file")
+        assertEquals("Native stderr: failed to map model file", fixed.details)
+        assertFalse(fixed.details.contains("Could not load Qwen3.5-4B."))
+
+        // Real existing diagnostics are preserved and merged with new ones.
+        val existing = LocalLlmError(
+            "Could not load Qwen3.5-4B.",
+            LocalLlmErrors.NATIVE_LOAD_REASON,
+            "Native library failed before model init.",
+        )
+        val merged = LocalLlmErrors.withDiagnostics(existing, "Native stderr: dlopen failed for libllama.so")
+        assertTrue(merged.details.contains("Native library failed before model init."))
+        assertTrue(merged.details.contains("Native stderr: dlopen failed for libllama.so"))
+        assertSanitized(merged)
+
+        // Blank diagnostics never produce blank or duplicate Details.
+        val blank = LocalLlmErrors.withDiagnostics(LocalLlmError("Could not load Qwen3.5-4B."), "   ")
+        assertTrue(blank.details.isNotBlank())
+        assertFalse(blank.details.equals(blank.summary, ignoreCase = true))
+    }
+
+    @Test
+    fun `stored friendly errors keep non-repeating details and split summary from reason`() {
+        val friendlyMessage = "Could not load Qwen3.5-4B. ${LocalLlmErrors.NATIVE_LOAD_REASON}"
+        val noDetails = LocalLlmErrors.fromStored(friendlyMessage, null, LocalLlmErrors.SUMMARY_LOAD)
+        assertNotNull(noDetails)
+        assertEquals("Could not load Qwen3.5-4B.", noDetails!!.summary)
+        assertEquals(LocalLlmErrors.NATIVE_LOAD_REASON, noDetails.reason)
+        assertEquals("No native diagnostic output was captured.", noDetails.details)
+        assertFalse(noDetails.details.equals(noDetails.summary, ignoreCase = true))
+        assertFalse(noDetails.details.equals(noDetails.reason, ignoreCase = true))
+        assertFalse(noDetails.logText().contains("Details:\n$friendlyMessage"))
+        assertSanitized(noDetails)
+
+        // Details that merely duplicate the friendly error are replaced instead of echoed.
+        val duplicated = LocalLlmErrors.fromStored(friendlyMessage, friendlyMessage, LocalLlmErrors.SUMMARY_LOAD)
+        assertNotNull(duplicated)
+        assertEquals(noDetails.details, duplicated!!.details)
+
+        // A details field that solely repeats the summary or reason is not shown as diagnostics.
+        val summaryOnly = LocalLlmErrors.fromStored(friendlyMessage, "Could not load Qwen3.5-4B.", LocalLlmErrors.SUMMARY_LOAD)
+        assertNotNull(summaryOnly)
+        assertEquals(noDetails.details, summaryOnly!!.details)
+        val reasonOnly = LocalLlmErrors.fromStored(friendlyMessage, LocalLlmErrors.NATIVE_LOAD_REASON, LocalLlmErrors.SUMMARY_LOAD)
+        assertNotNull(reasonOnly)
+        assertEquals(noDetails.details, reasonOnly!!.details)
+
+        // Real technical details survive sanitization and are shown in the Details log.
+        val withDiagnostics = LocalLlmErrors.fromStored(
+            friendlyMessage,
+            "Native stderr: llama_model_load: failed to load tensor blk.0\nCPU fallback: OpenCL unavailable",
+            LocalLlmErrors.SUMMARY_LOAD,
+        )
+        assertNotNull(withDiagnostics)
+        assertEquals("Could not load Qwen3.5-4B.", withDiagnostics!!.summary)
+        assertEquals(LocalLlmErrors.NATIVE_LOAD_REASON, withDiagnostics.reason)
+        assertTrue(withDiagnostics.details.contains("llama_model_load"))
+        assertTrue(withDiagnostics.details.contains("CPU fallback: OpenCL unavailable"))
+        assertFalse(withDiagnostics.details.contains("com.termfold"))
+        assertFalse(withDiagnostics.details.contains("\tat "))
+        assertSanitized(withDiagnostics)
+    }
+
     private fun assertSanitized(report: LocalLlmError) {
         val combined = listOf(report.summary, report.reason, report.message, report.logText()).joinToString("\n")
         assertFalse("Leaked internal package: $combined", combined.contains("com.termfold.app"))

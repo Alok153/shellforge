@@ -47,6 +47,14 @@
         android:supportsRtl="true"
         android:theme="@style/Theme.TermFold">
 
+        <!-- Adreno/Qualcomm OpenCL & DSP vendor libraries loaded by llama.cpp/MNN through the
+             bundled Khronos ICD loader. Declared optional so Android 12+ linker namespace allows
+             dlopen("libOpenCL.so"/vendor ICDs) while devices without them stay on CPU fallback. -->
+        <uses-native-library android:name="libOpenCL.so" android:required="false" />
+        <uses-native-library android:name="libOpenCL-pixel.so" android:required="false" />
+        <uses-native-library android:name="libOpenCL_adreno.so" android:required="false" />
+        <uses-native-library android:name="libcdsprpc.so" android:required="false" />
+
         <!-- Opens a pinned Linux app shortcut. It only accepts a launcher ID and hands the launch
              to the document window, so it never runs command text from an intent. -->
         <activity

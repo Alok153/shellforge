@@ -3,6 +3,7 @@ package com.termfold.app.llm
 import kotlinx.coroutines.flow.Flow
 import org.json.JSONObject
 import java.io.File
+import java.util.Locale
 
 /** The three local inference runtimes ShellForge can host behind one interface. */
 enum class EngineKind(val displayName: String, val apiLabel: String) {
@@ -197,6 +198,59 @@ data class EngineCapabilities(
     val note: String = "",
 )
 
+/** Resolves the live backend reason for `/health`, notifications and the ACTIVE MODEL card. */
+object BackendReason {
+    const val ADRENO_OPENCL_ACTIVE = "Adreno OpenCL active"
+
+    fun from(
+        engine: EngineKind? = null,
+        label: String?,
+        note: String?,
+        requested: BackendPreference? = null,
+    ): String? {
+        val cleanLabel = label?.trim().orEmpty()
+        val cleanNote = note?.trim().orEmpty().replace(Regex("\\s+"), " ")
+        val lowerLabel = cleanLabel.lowercase(Locale.US)
+        val lowerNote = cleanNote.lowercase(Locale.US)
+        if (cleanNote.isNotBlank() &&
+            (lowerNote.contains("cpu fallback") ||
+                (lowerNote.contains("fallback") &&
+                    (lowerLabel.contains("cpu") || lowerLabel.isBlank() ||
+                        lowerNote.contains("failed") || lowerNote.contains("unavailable"))))
+        ) {
+            return cleanNote
+        }
+        if (lowerLabel.contains("opencl") && !lowerLabel.contains("cpu") &&
+            !lowerNote.contains("failed") && !lowerNote.contains("unavailable")
+        ) {
+            return if (engine == EngineKind.LLAMA_CPP || lowerLabel.contains("adreno") ||
+                lowerNote.contains("adreno")
+            ) {
+                ADRENO_OPENCL_ACTIVE
+            } else {
+                "$cleanLabel active"
+            }
+        }
+        if (lowerLabel.contains("cpu") || cleanLabel.isBlank()) {
+            if (cleanNote.isNotBlank()) return cleanNote
+            if (requested == BackendPreference.CPU) return "CPU only selected"
+            return null
+        }
+        if (cleanLabel.contains("gpu", ignoreCase = true) ||
+            cleanLabel.contains("npu", ignoreCase = true) ||
+            cleanLabel.contains("adreno", ignoreCase = true)
+        ) {
+            return "$cleanLabel active"
+        }
+        return cleanNote.takeIf { it.isNotBlank() } ?: "$cleanLabel active"
+    }
+}
+
+/** Resolves the live backend reason from an EngineStatus (never empty when a backend is known). */
+fun EngineStatus.resolvedBackendReason(): String? =
+    backendReason?.takeIf { it.isNotBlank() }
+        ?: BackendReason.from(null, backend, backendNote)
+
 data class EngineMemoryStats(
     val rssMb: Double,
     val modelBytes: Long = 0L,
@@ -210,6 +264,8 @@ data class EngineMemoryStats(
     /** Live resolved backend label, e.g. "Adreno OpenCL", "CPU", "LiteRT GPU", "MNN OpenCL". */
     val backendLabel: String? = null,
     val backendNote: String? = null,
+    /** "Adreno OpenCL active" or the exact CPU-fallback reason reported by the engine. */
+    val backendReason: String? = null,
 )
 
 /**
@@ -250,6 +306,8 @@ data class EngineStatus(
     val rssMb: Double = 0.0,
     val availableRamMb: Long? = null,
     val backendNote: String? = null,
+    /** Live backend resolution reason: "Adreno OpenCL active" or the exact CPU-fallback reason. */
+    val backendReason: String? = null,
     val moeStreaming: Boolean = false,
     val error: String? = null,
     /** Sanitized technical log behind the friendly model error; never shown inline. */
@@ -278,6 +336,7 @@ data class EngineStatus(
         .put("rssMb", rssMb)
         .put("availableRamMb", availableRamMb ?: JSONObject.NULL)
         .put("backendNote", backendNote ?: JSONObject.NULL)
+        .put("backendReason", backendReason ?: JSONObject.NULL)
         .put("moeStreaming", moeStreaming)
         .put("error", error ?: JSONObject.NULL)
         .put("errorDetails", errorDetails ?: JSONObject.NULL)
@@ -301,6 +360,7 @@ data class EngineStatus(
             rssMb = json.optDouble("rssMb", 0.0).let { if (it.isFinite()) it else 0.0 },
             availableRamMb = if (json.isNull("availableRamMb")) null else json.optLong("availableRamMb"),
             backendNote = json.optStringOrNull("backendNote"),
+            backendReason = json.optStringOrNull("backendReason"),
             moeStreaming = json.optBoolean("moeStreaming", false),
             error = json.optStringOrNull("error"),
             errorDetails = json.optStringOrNull("errorDetails"),

@@ -566,125 +566,25 @@ class LocalModelStore(private val context: Context) {
 
     /**
      * Scans `/storage/emulated/0/AKN ForgeFactory/{gguf,litertlm,mnn}` and adds/refreshes entries
-     * under Downloaded / Ready. Existing curated entries are enriched rather than duplicated.
+     * under Downloaded / Ready. Every scanned model is matched against curated + live HF cards
+     * (exact ID, normalized filename, engine/family/size/quant), sibling `mmproj*.gguf`
+     * projectors are attached instead of listed standalone, and existing curated entries are
+     * enriched rather than duplicated.
      */
-    suspend fun scanExternal(): List<LocalModelEntry> = withContext(Dispatchers.IO) {
+    suspend fun scanExternal(
+        catalog: List<LocalModelCatalogEntry> = LocalModelsCatalog.models,
+    ): List<LocalModelEntry> = withContext(Dispatchers.IO) {
         if (!hasStoragePermission(context)) return@withContext emptyList()
         val root = forgeRoot(context)
         if (!root.isDirectory) return@withContext emptyList()
         val records = ForgeFactory.readRegistry(ForgeFactory.registryFile(root))
-        val byRelative = records.associateBy { it.relativePath }
-        val scanned = ArrayList<LocalModelEntry>()
-
-        fun recordFor(relative: String, directoryRelative: String? = null): ForgeFactoryRecord? {
-            byRelative[relative]?.let { return it }
-            if (directoryRelative != null) {
-                return records.firstOrNull {
-                    it.relativePath == directoryRelative || it.relativePath.startsWith("$directoryRelative/")
-                }
-            }
-            return null
-        }
-
-        fun addEntry(
-            file: File,
-            engine: EngineKind,
-            sizeBytes: Long,
-            mmproj: File? = null,
-        ) {
-            val relative = ForgeFactory.relativePath(root, file) ?: return
-            val record = recordFor(relative, if (file.isDirectory) relative else null)
-            val baseName = if (file.isDirectory) file.name else file.nameWithoutExtension
-            val id = record?.id?.takeIf { it.isNotBlank() } ?: ("ext-" + sanitize(relative).take(48))
-            val family = record?.family.orEmpty()
-            val quant = record?.quant?.takeIf { it.isNotBlank() }
-                ?: run {
-                    val label = record?.variant ?: baseName
-                    Regex("(?i)(Q\\d(?:_[A-Z]+)?(?:_[KLM])?|IQ\\d(?:_[A-Z]+)?|F16|BF16|F32|INT[48])")
-                        .find(label)?.value?.uppercase(Locale.US)
-                        ?: if (engine == EngineKind.MNN) "int4" else "default"
-                }
-            scanned += LocalModelEntry(
-                id = id,
-                name = record?.variant?.takeIf { it.isNotBlank() }?.let { "$baseName · $it" } ?: baseName,
-                engine = engine,
-                path = file.absolutePath,
-                sizeBytes = sizeBytes,
-                source = "external",
-                variantLabel = record?.variant.orEmpty(),
-                mmprojPath = mmproj?.absolutePath,
-                supportsVision = engine == EngineKind.LITERT_LM || mmproj != null,
-                defaultBackend = if (engine == EngineKind.LITERT_LM) BackendPreference.AUTO else BackendPreference.CPU,
-                defaultContext = 4096,
-                addedAt = record?.addedAt?.takeIf { it > 0L } ?: file.lastModified(),
-                family = family,
-                quant = quant,
-                relativePath = relative,
-            )
-        }
-
-        // GGUF files (skip standalone mmproj projectors; attach sibling projectors to main model).
-        val ggufRoot = ForgeFactory.engineDir(root, EngineKind.LLAMA_CPP)
-        val ggufFiles = ggufRoot.walkTopDown().filter { it.isFile && it.name.endsWith(".gguf", ignoreCase = true) }.toList()
-        ggufFiles.groupBy { it.parentFile }.forEach { (dir, files) ->
-            val projectors = files.filter { it.name.contains("mmproj", ignoreCase = true) }
-            files.filterNot { it.name.contains("mmproj", ignoreCase = true) }.forEach { model ->
-                val sibling = projectors.firstOrNull { it.parentFile == model.parentFile }
-                addEntry(model, EngineKind.LLAMA_CPP, model.length(), sibling)
-            }
-        }
-
-        // LiteRT-LM packages.
-        val litertRoot = ForgeFactory.engineDir(root, EngineKind.LITERT_LM)
-        litertRoot.walkTopDown()
-            .filter { it.isFile && it.name.endsWith(".litertlm", ignoreCase = true) }
-            .forEach { addEntry(it, EngineKind.LITERT_LM, it.length()) }
-
-        // MNN folders: deepest directory that carries llm_config.json.
-        val mnnRoot = ForgeFactory.engineDir(root, EngineKind.MNN)
-        fun scanMnn(dir: File) {
-            if (!dir.isDirectory) return
-            if (File(dir, ModelFormatDetector.MNN_CONFIG).isFile) {
-                val size = runCatching {
-                    dir.walkTopDown().filter { it.isFile }.sumOf { it.length() }
-                }.getOrDefault(0L)
-                addEntry(dir, EngineKind.MNN, size)
-                return
-            }
-            dir.listFiles()?.filter { it.isDirectory }?.forEach(::scanMnn)
-        }
-        scanMnn(mnnRoot)
-
+        val scanned = scanForgeFactoryModels(root, records, catalog)
         if (scanned.isEmpty()) return@withContext emptyList()
         synchronized(lock) {
             val internal = readRegistry()
-            val byPath = internal.associateBy { it.path }
-            val byRel = internal.mapNotNull { e -> e.relativePath?.let { it to e } }.toMap()
-            val merged = internal.toMutableList()
-            scanned.forEach { candidate ->
-                val existingIndex = merged.indexOfFirst { it.path == candidate.path || (candidate.relativePath != null && it.relativePath == candidate.relativePath) }
-                if (existingIndex >= 0) {
-                    val existing = merged[existingIndex]
-                    merged[existingIndex] = existing.copy(
-                        family = existing.family.ifBlank { candidate.family },
-                        quant = existing.quant.ifBlank { candidate.quant },
-                        relativePath = existing.relativePath ?: candidate.relativePath,
-                        mmprojPath = existing.mmprojPath ?: candidate.mmprojPath,
-                        supportsVision = existing.supportsVision || candidate.supportsVision,
-                        sizeBytes = if (existing.sizeBytes > 0) existing.sizeBytes else candidate.sizeBytes,
-                    )
-                } else {
-                    val unique = if (merged.any { it.id == candidate.id }) {
-                        candidate.copy(id = uniqueId(candidate.id, merged))
-                    } else {
-                        candidate
-                    }
-                    merged += unique
-                }
-            }
-            saveRegistry(merged)
+            saveRegistry(mergeScannedEntries(internal, scanned))
         }
-        scanned.distinctBy { it.path }
+        scanned
     }
 
     private fun upsert(entry: LocalModelEntry) {
@@ -724,16 +624,10 @@ class LocalModelStore(private val context: Context) {
         writeTextAtomic(File(localDir(context), "registry.json"), array.toString(2))
     }
 
-    private fun uniqueId(base: String): String = uniqueId(base, readRegistry())
+    private fun uniqueId(base: String): String = uniqueIdAgainst(base, readRegistry())
 
-    private fun uniqueId(base: String, entries: List<LocalModelEntry>): String {
-        val existing = entries.map { it.id }.toSet()
-        val clean = base.ifBlank { "local-model" }
-        if (clean !in existing) return clean
-        var n = 2
-        while ("$clean-$n" in existing) n++
-        return "$clean-$n"
-    }
+    private fun uniqueIdAgainst(base: String, entries: List<LocalModelEntry>): String =
+        uniqueId(base, entries)
 
     private fun collectTree(dir: DocumentFile, prefix: String, out: MutableList<Pair<DocumentFile, String>>) {
         dir.listFiles().forEach { child ->
@@ -752,6 +646,62 @@ class LocalModelStore(private val context: Context) {
             "Android stopped the Local Models engine to free memory. Tap Reload to start it again."
 
         private val lock = Any()
+
+        /**
+         * Pure merge of freshly scanned ForgeFactory models into the internal registry. Existing
+         * entries are enriched in place (never duplicated) and preserve their source; unmatched
+         * scanned files are added as `source="external"` rows with collision-safe ids so
+         * Downloaded / Ready is never empty when the scan found models.
+         */
+        fun mergeScannedEntries(
+            existing: List<LocalModelEntry>,
+            scanned: List<LocalModelEntry>,
+        ): List<LocalModelEntry> {
+            val merged = existing.toMutableList()
+            scanned.forEach { candidate ->
+                val existingIndex = merged.indexOfFirst {
+                    it.path == candidate.path ||
+                        (candidate.relativePath != null && it.relativePath == candidate.relativePath)
+                }
+                if (existingIndex >= 0) {
+                    val current = merged[existingIndex]
+                    merged[existingIndex] = current.copy(
+                        curatedId = current.curatedId ?: candidate.curatedId,
+                        variantId = current.variantId ?: candidate.variantId,
+                        variantLabel = current.variantLabel.ifBlank { candidate.variantLabel },
+                        family = current.family.ifBlank { candidate.family },
+                        quant = current.quant.ifBlank { candidate.quant },
+                        relativePath = current.relativePath ?: candidate.relativePath,
+                        mmprojPath = current.mmprojPath?.takeIf { it.isNotBlank() } ?: candidate.mmprojPath,
+                        supportsVision = current.supportsVision || candidate.supportsVision,
+                        sizeBytes = if (current.sizeBytes > 0L) current.sizeBytes else candidate.sizeBytes,
+                    )
+                } else {
+                    val unique = if (merged.any { it.id == candidate.id }) {
+                        candidate.copy(id = uniqueId(candidate.id, merged))
+                    } else {
+                        candidate
+                    }
+                    merged += unique
+                }
+            }
+            return merged.distinctBy { it.path }
+        }
+
+        /** Rows shown under Downloaded / Ready: scanned external models, imports and downloads. */
+        fun readyEntries(entries: List<LocalModelEntry>): List<LocalModelEntry> =
+            entries.filter {
+                it.exists() && (it.source == "external" || it.isImported || it.source == "curated")
+            }
+
+        fun uniqueId(base: String, entries: List<LocalModelEntry>): String {
+            val existing = entries.map { it.id }.toSet()
+            val clean = base.ifBlank { "local-model" }
+            if (clean !in existing) return clean
+            var n = 2
+            while ("$clean-$n" in existing) n++
+            return "$clean-$n"
+        }
 
         fun externalRootPath(context: Context): String {
             val external = runCatching { Environment.getExternalStorageDirectory().absolutePath }.getOrNull()
@@ -835,14 +785,47 @@ class LocalModelStore(private val context: Context) {
                 .sanitized()
         }
 
-        /** Status with a liveness check: a dead service never looks loaded/loading to the UI. */
+        /**
+         * Status with a liveness check: never turns a running `loading` phase into "stopped"
+         * (a multi-GB load takes time while the service is busy), and before declaring a stored
+         * `loaded` status dead it asks the live `/health` endpoint. If `/health` confirms the
+         * model is loaded, the status is kept loaded and stale errors are cleared.
+         */
         fun readStatus(context: Context): EngineStatus {
             val raw = readStatusRaw(context)
-            if (raw.phase in setOf("loading", "loaded") && !isServiceAlive(context)) {
-                return raw.copy(phase = "stopped", error = STOPPED_BY_ANDROID_MESSAGE).sanitized()
+            return when {
+                raw.phase == "loading" -> raw
+                raw.phase == "loaded" && !isServiceAlive(context) -> {
+                    val health = LocalHealthProbe.probe(context)
+                    val active = health != null &&
+                        (health.loaded || health.phase == "loaded" || health.phase == "loading")
+                    if (active) {
+                        LocalStatusReconciler.reconcile(raw, health).sanitized()
+                    } else {
+                        raw.copy(phase = "stopped", error = STOPPED_BY_ANDROID_MESSAGE).sanitized()
+                    }
+                }
+                raw.phase == "stopped" || raw.phase == "error" -> {
+                    val health = LocalHealthProbe.probe(context)
+                    val active = health != null &&
+                        (health.loaded || health.phase == "loaded" || health.phase == "loading")
+                    if (active) LocalStatusReconciler.reconcile(raw, health).sanitized() else raw
+                }
+                else -> raw
             }
-            return raw
         }
+
+        /**
+         * Live-reconciled status used by the UI and monitor. Queries `GET /health`, repairs
+         * stale stopped/error state when the engine is actually Running, and cancels any stale
+         * "Local model stopped" notification while Loading/Running.
+         */
+        fun readStatusLive(context: Context): EngineStatus =
+            LocalStatusReconciler.reconcileWithLiveHealth(context)
+
+        /** Returns the live status after reconciliation without touching the persisted status. */
+        fun peekStatusLive(context: Context): EngineStatus =
+            LocalStatusReconciler.reconcile(readStatusRaw(context), LocalHealthProbe.probe(context))
 
         fun writeStatus(context: Context, status: EngineStatus) {
             writeTextAtomic(statusFile(context), status.toJson().toString())
@@ -850,6 +833,8 @@ class LocalModelStore(private val context: Context) {
 
         fun markStoppedAfterKill(context: Context) {
             val raw = readStatusRaw(context)
+            // Never declare a still-loading model killed; the load thread owns the transition.
+            if (raw.phase == "loading") return
             if (raw.phase != "stopped") {
                 writeStatus(
                     context,

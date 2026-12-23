@@ -93,6 +93,7 @@ import com.termfold.app.llm.PreflightRequest
 import com.termfold.app.llm.ServerConfig
 import com.termfold.app.llm.errorReport
 import com.termfold.app.llm.serverErrorReport
+import com.termfold.app.llm.resolvedBackendReason
 import com.termfold.app.ui.theme.Mono
 import com.termfold.app.ui.theme.Palette
 import com.termfold.app.ui.theme.TermFoldIcons
@@ -114,6 +115,7 @@ private data class LocalModelsSnapshot(
     val availableRamBytes: Long,
     val availableStorageBytes: Long,
     val totalRamBytes: Long = 0L,
+    val canReload: Boolean = false,
 )
 
 private suspend fun readSnapshot(context: Context): LocalModelsSnapshot {
@@ -121,7 +123,7 @@ private suspend fun readSnapshot(context: Context): LocalModelsSnapshot {
     return withContext(Dispatchers.IO) {
         LocalModelsSnapshot(
             entries = LocalModelStore(app).list(),
-            status = LocalModelStore.readStatus(app),
+            status = LocalModelStore.readStatusLive(app),
             server = LocalModelStore.readServerConfig(app),
             wiringEnabled = LocalModelStore.isWiringEnabled(app),
             availableRamBytes = PreflightGuard.availableRamBytes(app),
@@ -134,6 +136,7 @@ private suspend fun readSnapshot(context: Context): LocalModelsSnapshot {
                 },
             ),
             totalRamBytes = PreflightGuard.totalRamBytes(app),
+            canReload = LocalModelStore.readLastLoad(app) != null,
         )
     }
 }
@@ -166,7 +169,7 @@ internal fun LocalModelWiringCard(
             val snapshot = withContext(Dispatchers.IO) {
                 LocalModelsSnapshot(
                     entries = LocalModelStore(app).list(),
-                    status = LocalModelStore.readStatus(app),
+                    status = LocalModelStore.readStatusLive(app),
                     server = LocalModelStore.readServerConfig(app),
                     wiringEnabled = LocalModelStore.isWiringEnabled(app),
                     availableRamBytes = 0L,
@@ -177,6 +180,7 @@ internal fun LocalModelWiringCard(
             server = snapshot.server
             entries = snapshot.entries
             enabled = snapshot.wiringEnabled
+            if (status.isLoaded) noticeError = null
             delay(1200)
         }
     }
@@ -196,7 +200,7 @@ internal fun LocalModelWiringCard(
                     val current = withContext(Dispatchers.IO) {
                         val store = LocalModelStore(app)
                         val entriesNow = store.list()
-                        val statusNow = LocalModelStore.readStatus(app)
+                        val statusNow = LocalModelStore.readStatusLive(app)
                         val serverNow = LocalModelStore.readServerConfig(app)
                         LocalWiring.enable(app, entriesNow, statusNow, serverNow)
                         Triple(entriesNow, statusNow, serverNow)
@@ -289,7 +293,7 @@ internal fun LocalModelWiringCard(
             Text(
                 text = if (status.isLoaded) {
                     "${status.modelName ?: status.modelId} · ${status.engine ?: "local"} · " +
-                        "${status.rssMb.toLong().coerceAtLeast(0L)} MB"
+                        PreflightGuard.formatRssShort(status.rssMb)
                 } else if (status.phase == "loading") {
                     stringResource(R.string.local_models_phase_loading)
                 } else {
@@ -391,6 +395,8 @@ fun LocalModelsScreen(
     var directQuery by remember { mutableStateOf("") }
     var hasStorageAccess by remember { mutableStateOf(LocalModelStore.hasStoragePermission(app)) }
     var scanningExternal by remember { mutableStateOf(false) }
+    var rescanPending by remember { mutableStateOf(false) }
+    var canReload by remember { mutableStateOf(false) }
     val runtimeCaps = remember(app) {
         val openCl = OpenClRuntime.detectDevice()
         val nativeLibs = runCatching {
@@ -409,6 +415,7 @@ fun LocalModelsScreen(
     }
 
     fun applySnapshot(snapshot: LocalModelsSnapshot) {
+        val becameLoaded = snapshot.status.isLoaded && !status.isLoaded
         entries = snapshot.entries
         status = snapshot.status
         serverConfig = snapshot.server
@@ -416,10 +423,21 @@ fun LocalModelsScreen(
         availableRamBytes = snapshot.availableRamBytes
         availableStorageBytes = snapshot.availableStorageBytes
         totalRamBytes = snapshot.totalRamBytes
+        canReload = snapshot.canReload
+        if (becameLoaded) {
+            // Live /health confirmed Running: stale load errors are no longer valid.
+            errorText = null
+            serverError = null
+            serverMessage = null
+            runCatching { com.termfold.app.llm.LocalLlmMonitor.cancelRecovery(app) }
+        }
     }
 
     fun scanExternalModels(announce: Boolean = false) {
-        if (scanningExternal) return
+        if (scanningExternal) {
+            rescanPending = true
+            return
+        }
         if (!LocalModelStore.hasStoragePermission(app)) {
             hasStorageAccess = false
             return
@@ -428,7 +446,8 @@ fun LocalModelsScreen(
         scanningExternal = true
         scope.launch {
             try {
-                val found = withContext(Dispatchers.IO) { store.scanExternal() }
+                val catalog = LocalModelsCatalog.models + liveModels + directModels
+                val found = withContext(Dispatchers.IO) { store.scanExternal(catalog) }
                 entries = withContext(Dispatchers.IO) { store.list() }
                 runCatching { applySnapshot(readSnapshot(context)) }
                 if (announce) {
@@ -443,6 +462,10 @@ fun LocalModelsScreen(
                 }
             } finally {
                 scanningExternal = false
+                if (rescanPending) {
+                    rescanPending = false
+                    scanExternalModels(announce = false)
+                }
             }
         }
     }
@@ -460,6 +483,7 @@ fun LocalModelsScreen(
                 }
                 directModels = result
                 directQuery = query
+                if (result.isNotEmpty() && hasStorageAccess) scanExternalModels(announce = false)
             } catch (t: Throwable) {
                 directError = LocalLlmErrors.fromThrowable(
                     t,
@@ -484,6 +508,7 @@ fun LocalModelsScreen(
                 liveModels = result
                 liveUpdatedAt = System.currentTimeMillis()
                 liveFromCache = false
+                if (result.isNotEmpty() && hasStorageAccess) scanExternalModels(announce = false)
             } catch (t: Throwable) {
                 liveError = LocalLlmErrors.fromThrowable(
                     t,
@@ -555,10 +580,8 @@ fun LocalModelsScreen(
     LaunchedEffect(Unit) {
         if (LocalModelStore.hasStoragePermission(app)) {
             hasStorageAccess = true
-            scanningExternal = true
-            runCatching { withContext(Dispatchers.IO) { store.scanExternal() } }
+            scanExternalModels(announce = false)
             runCatching { applySnapshot(readSnapshot(context)) }
-            scanningExternal = false
         }
     }
     LaunchedEffect(Unit) {
@@ -569,13 +592,33 @@ fun LocalModelsScreen(
             liveModels = cached.entries
             liveUpdatedAt = cached.updatedAt
             liveFromCache = true
+            if (hasStorageAccess) scanExternalModels(announce = false)
         }
         if (cached.entries.isEmpty()) refreshLiveModels()
     }
-    LaunchedEffect(status.isLoaded) {
-        if (status.isLoaded) {
+    val runningOrLoading = status.phase == "loading" || status.isLoaded
+    LaunchedEffect(runningOrLoading) {
+        if (runningOrLoading) {
             runCatching { com.termfold.app.llm.LocalLlmMonitor.cancelRecovery(app) }
         }
+    }
+    LaunchedEffect(status.phase) {
+        if (status.phase == "loading" || status.phase == "loaded" || status.phase == "error") {
+            // Reconcile as soon as a load finishes or fails so ACTIVE MODEL reflects live /health.
+            runCatching { applySnapshot(readSnapshot(context)) }
+        }
+    }
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    androidx.compose.runtime.DisposableEffect(lifecycleOwner) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+                scope.launch {
+                    runCatching { applySnapshot(readSnapshot(context)) }
+                }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
     LaunchedEffect(showServerSettings) {
         if (showServerSettings) {
@@ -594,10 +637,14 @@ fun LocalModelsScreen(
 
     fun loadConfig(entry: LocalModelEntry, config: LoadConfig) {
         errorText = null
+        runCatching { com.termfold.app.llm.LocalLlmMonitor.cancelRecovery(app) }
         val modelLabel = config.modelName.ifBlank { config.modelId }
         message = context.getString(R.string.local_models_load_started, modelLabel)
         scope.launch {
             LocalLlmClient.loadModel(app, config)
+                .onSuccess {
+                    runCatching { applySnapshot(readSnapshot(context)) }
+                }
                 .onFailure {
                     errorText = LocalLlmErrors.fromThrowable(
                         it,
@@ -623,8 +670,10 @@ fun LocalModelsScreen(
     }
 
     fun reloadLast() {
+        if (!canReload) return
+        errorText = null
+        runCatching { com.termfold.app.llm.LocalLlmMonitor.cancelRecovery(app) }
         scope.launch {
-            errorText = null
             LocalLlmClient.reloadLast(app).onFailure {
                 errorText = LocalLlmErrors.fromThrowable(
                     it,
@@ -848,6 +897,7 @@ fun LocalModelsScreen(
                     serverError = serverError,
                     onUnload = { unloadActive() },
                     onReload = { reloadLast() },
+                    canReload = canReload,
                     onToggleServerSettings = { showServerSettings = !showServerSettings },
                     onPortChange = { portText = it.filter { ch -> ch.isDigit() }.take(5) },
                     onTokenChange = { tokenText = it },
@@ -1114,12 +1164,11 @@ fun LocalModelsScreen(
                 else -> true
             }
 
-            val readyEntries = entries
-                .filter { it.source == "external" || it.isImported }
+            val readyEntries = LocalModelStore.readyEntries(entries)
                 .filter(::entryMatches)
 
             if (filter == "ready") {
-                val readyAll = entries.filter { it.source == "external" || it.isImported }
+                val readyAll = LocalModelStore.readyEntries(entries)
                 when {
                     readyAll.isEmpty() -> item {
                         NoticeLine(stringResource(R.string.local_models_ready_empty), Palette.TextDim)
@@ -1570,6 +1619,7 @@ private fun ActiveModelCard(
     serverError: LocalLlmError?,
     onUnload: () -> Unit,
     onReload: () -> Unit,
+    canReload: Boolean,
     onToggleServerSettings: () -> Unit,
     onPortChange: (String) -> Unit,
     onTokenChange: (String) -> Unit,
@@ -1592,9 +1642,10 @@ private fun ActiveModelCard(
     val busy = status.phase == "loading" || status.phase == "unloading"
     val modelError = status.errorReport()
     val backendText = status.backend?.takeIf { it.isNotBlank() } ?: "CPU"
+    val backendReason = status.resolvedBackendReason()?.takeIf { it.isNotBlank() }
     val rssText = stringResource(
         R.string.local_models_telemetry_rss,
-        status.rssMb.roundToInt().coerceAtLeast(0),
+        PreflightGuard.formatRssLabel(status.rssMb),
     )
     val prefillText = if (status.prefillTokensPerSec > 0.0) {
         stringResource(
@@ -1673,16 +1724,26 @@ private fun ActiveModelCard(
                 text = telemetryText,
                 style = MaterialTheme.typography.labelSmall.copy(fontFamily = Mono, fontSize = 10.sp),
                 color = Palette.Accent,
-                maxLines = 1,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
+            backendReason?.let { reason ->
+                Spacer(Modifier.height(1.dp))
+                Text(
+                    text = stringResource(R.string.local_models_backend_reason, reason),
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                    color = Palette.TextDim,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
             status.backendNote?.takeIf { it.isNotBlank() }?.let { note ->
                 Spacer(Modifier.height(1.dp))
                 Text(
                     text = note,
                     style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
                     color = Palette.TextFaint,
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
             }
@@ -1701,7 +1762,7 @@ private fun ActiveModelCard(
                 if (status.phase == "error" || status.phase == "stopped") {
                     BigActionButton(
                         label = stringResource(R.string.local_models_reload_last),
-                        enabled = true,
+                        enabled = canReload,
                         primary = false,
                         height = 32.dp,
                         onClick = onReload,
@@ -1737,7 +1798,7 @@ private fun ActiveModelCard(
                 if (failed) {
                     BigActionButton(
                         label = stringResource(R.string.local_models_reload_last),
-                        enabled = true,
+                        enabled = canReload,
                         primary = false,
                         height = 30.dp,
                         onClick = onReload,
@@ -2022,11 +2083,31 @@ private fun ImportedModelCard(
 ) {
     val loaded = status.isLoaded && status.modelId == entry.id
     val loading = status.phase == "loading" && status.modelId == entry.id
+    val hasMmproj = !entry.mmprojPath.isNullOrBlank()
     val meta = listOfNotNull(
         entry.family.takeIf { it.isNotBlank() },
-        entry.variantLabel.takeIf { it.isNotBlank() },
-        PreflightGuard.formatBytes(entry.sizeBytes),
+        entry.variantLabel.takeIf { it.isNotBlank() }
+            ?: entry.quant.takeIf { it.isNotBlank() && !it.equals("default", ignoreCase = true) },
     ).joinToString(" · ")
+    val readyBackend = when (entry.engine) {
+        EngineKind.LITERT_LM -> entry.defaultBackend
+        else -> BackendPreference.AUTO
+    }
+    val backendShort = stringResource(
+        when (readyBackend) {
+            BackendPreference.AUTO -> R.string.local_models_backend_short_auto
+            BackendPreference.CPU -> R.string.local_models_backend_short_cpu
+            BackendPreference.GPU -> R.string.local_models_backend_short_gpu
+            BackendPreference.HYBRID -> R.string.local_models_backend_short_hybrid
+            BackendPreference.NPU -> R.string.local_models_backend_short_npu
+        },
+    )
+    val contextSize = entry.defaultContext.takeIf { it > 0 } ?: 4096
+    val contextShort = if (contextSize % 1024 == 0) {
+        "${contextSize / 1024}k"
+    } else {
+        String.format(Locale.US, "%.1fk", contextSize / 1024.0)
+    }
     Column(
         modifier = Modifier
             .localCard(active = loaded)
@@ -2044,23 +2125,35 @@ private fun ImportedModelCard(
             )
             Spacer(Modifier.width(6.dp))
             EngineBadge(entry.engine.apiLabel)
-            if (entry.supportsVision) {
+            if (hasMmproj) {
+                Spacer(Modifier.width(4.dp))
+                TagPill(stringResource(R.string.local_models_ready_mmproj), Palette.Green)
+            } else if (entry.supportsVision) {
                 Spacer(Modifier.width(4.dp))
                 TagPill(stringResource(R.string.local_models_cap_vision), Palette.Green)
             }
         }
         Spacer(Modifier.height(2.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                text = meta,
-                style = MaterialTheme.typography.labelSmall.copy(fontFamily = Mono, fontSize = 10.sp),
-                color = Palette.TextFaint,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
+            if (meta.isNotBlank()) {
+                Text(
+                    text = meta,
+                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = Mono, fontSize = 10.sp),
+                    color = Palette.TextFaint,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                Spacer(Modifier.width(5.dp))
+            } else {
+                Spacer(Modifier.weight(1f))
+            }
+            TagPill(
+                text = PreflightGuard.formatBytes(entry.sizeBytes),
+                colour = Palette.TextDim,
             )
             if (loaded) {
-                Spacer(Modifier.width(6.dp))
+                Spacer(Modifier.width(5.dp))
                 Text(
                     text = stringResource(R.string.local_models_loaded),
                     style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
@@ -2095,6 +2188,30 @@ private fun ImportedModelCard(
                         onClick = onLoad,
                     )
                 }
+            }
+            val tuneShape = RoundedCornerShape(9.dp)
+            Row(
+                modifier = Modifier
+                    .height(32.dp)
+                    .clip(tuneShape)
+                    .background(Palette.Field)
+                    .border(1.dp, Palette.BorderSoft, tuneShape)
+                    .padding(horizontal = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(
+                    TermFoldIcons.Gear,
+                    contentDescription = stringResource(R.string.local_models_tune_cd),
+                    tint = Palette.TextDim,
+                    modifier = Modifier.size(12.dp),
+                )
+                Spacer(Modifier.width(4.dp))
+                Text(
+                    text = "$backendShort · $contextShort",
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                    color = Palette.Text,
+                    maxLines = 1,
+                )
             }
             Spacer(Modifier.weight(1f))
             if (!loaded) {
@@ -2242,7 +2359,7 @@ private fun FamilyModelCard(
     val liveBackend = status.backend?.takeIf { it.isNotBlank() } ?: "CPU"
     val rssText = stringResource(
         R.string.local_models_telemetry_rss,
-        status.rssMb.roundToInt().coerceAtLeast(0),
+        PreflightGuard.formatRssLabel(status.rssMb),
     )
     val prefillText = if (status.prefillTokensPerSec > 0.0) {
         stringResource(
@@ -2502,7 +2619,7 @@ private fun FamilyModelCard(
                 text = statusText,
                 style = MaterialTheme.typography.labelSmall.copy(fontFamily = Mono, fontSize = 10.sp),
                 color = statusColor,
-                maxLines = 1,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
         }

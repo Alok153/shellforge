@@ -43,8 +43,16 @@ class LocalHttpResponse internal constructor(
     var streamingSse: Boolean = false
         private set
 
+    @Volatile
+    private var closed: Boolean = false
+
+    /**
+     * Writes one complete JSON response as a single UTF-8 byte array. `Content-Length` is the
+     * exact byte count (never the Kotlin char count), headers and body are flushed explicitly,
+     * then the socket is shut down and closed cleanly for `Connection: close` clients.
+     */
     fun sendJson(status: Int, json: String, extraHeaders: Map<String, String> = emptyMap()) {
-        if (headersSent) return
+        if (headersSent || closed) return
         headersSent = true
         val bytes = json.toByteArray(StandardCharsets.UTF_8)
         val head = buildString {
@@ -61,6 +69,7 @@ class LocalHttpResponse internal constructor(
             output.write(bytes)
             output.flush()
         }
+        finish()
     }
 
     fun startSse() {
@@ -81,14 +90,30 @@ class LocalHttpResponse internal constructor(
 
     /** Writes one SSE frame (`data: ...\n\n`) and flushes immediately. */
     fun sendSseRaw(frame: String) {
+        if (closed) return
         if (!headersSent) startSse()
+        val bytes = frame.toByteArray(StandardCharsets.UTF_8)
         synchronized(output) {
-            output.write(frame.toByteArray(StandardCharsets.UTF_8))
+            output.write(bytes)
             output.flush()
         }
     }
 
+    /** Flushes any pending SSE bytes, half-closes the stream and closes the socket cleanly. */
     fun end() {
+        if (closed) return
+        synchronized(output) {
+            runCatching { output.flush() }
+        }
+        finish()
+    }
+
+    private fun finish() {
+        synchronized(output) {
+            if (closed) return
+            runCatching { output.flush() }
+            closed = true
+        }
         runCatching { socket.shutdownOutput() }
         runCatching { socket.close() }
     }

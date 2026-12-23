@@ -818,7 +818,7 @@
     <string name="local_models_nothing_to_reload">No model has been loaded yet. Open Settings → Local Models and load a model first.</string>
     <string name="local_models_server_bind_error">Could not bind 127.0.0.1:%1$d: %2$s</string>
     <string name="local_models_notif_loaded_title">Local model · %1$s</string>
-    <string name="local_models_notif_stats">%1$s · RSS %2$d MB · %3$s tok/s</string>
+    <string name="local_models_notif_stats">%1$s · RSS %2$s · %3$s tok/s</string>
     <string name="local_models_notif_context">Context %1$d tokens</string>
     <string name="local_models_notif_endpoint">OpenAI endpoint: %1$s</string>
     <string name="local_models_notif_loading">Loading %1$s…</string>
@@ -987,8 +987,11 @@
     <string name="local_models_telemetry_prefill">prefill %1$s t/s</string>
     <string name="local_models_telemetry_decode">decode %1$s t/s</string>
     <string name="local_models_telemetry_backend">Live backend: %1$s</string>
-    <string name="local_models_telemetry_rss">:local_llm RSS %1$d MB</string>
+    <string name="local_models_telemetry_rss">:local_llm RSS %1$s</string>
     <string name="local_models_telemetry_moe">MoE Disk Streaming</string>
+    <string name="local_models_backend_reason">Backend: %1$s</string>
+    <string name="local_models_ready_mmproj">+mmproj</string>
+    <string name="local_models_error_details">Error details: %1$s</string>
 
     <!-- v2.9.1 compact Local Models cards + runtime tuning -->
     <string name="local_models_use_turn_on">Turn on</string>

@@ -52,6 +52,10 @@ class LocalLlmService : Service() {
     @Volatile
     private var lastError: LocalLlmError? = null
 
+    /** Latest native memory/backend stats, refreshed on an IO thread (never on main/Binder). */
+    @Volatile
+    private var cachedStats: EngineMemoryStats? = null
+
     @Volatile
     private var serverError: LocalLlmError? = null
 
@@ -103,11 +107,20 @@ class LocalLlmService : Service() {
             var lastNotificationKey = ""
             while (isActive) {
                 runCatching {
+                    if (phase == "loaded") {
+                        val stats = runCatching { engineManager.memoryStats() }.getOrNull()
+                        if (stats != null && phase == "loaded") cachedStats = stats
+                    } else {
+                        cachedStats = null
+                    }
                     val status = currentStatus()
                     LocalModelStore.writeStatus(this@LocalLlmService, status)
+                    if (LocalLifecycleRules.shouldCancelStoppedNotification(status.phase)) {
+                        Notifier.cancelLocalModelStopped(this@LocalLlmService)
+                    }
                     val notifKey = "${status.phase}|${status.modelId}|${status.backend}|${status.error}|" +
                         "${status.serverError}|${status.rssMb.toInt() / 4}|${status.tokensPerSec.toInt()}|" +
-                        "${status.availableRamMb}"
+                        "${status.availableRamMb}|${status.backendReason}"
                     if (notifKey != lastNotificationKey) {
                         lastNotificationKey = notifKey
                         postNotification(status)
@@ -196,7 +209,10 @@ class LocalLlmService : Service() {
         val token = ++operationToken
         pendingConfig = config
         lastError = null
+        cachedStats = null
         phase = "loading"
+        // A new load/reload immediately supersedes any stale "Local model stopped" alert.
+        Notifier.cancelLocalModelStopped(this)
         publishStatusNow()
         scope.launch {
             opMutex.withLock {
@@ -205,18 +221,33 @@ class LocalLlmService : Service() {
                     engineManager.load(config)
                     if (token == operationToken) {
                         LocalModelStore.saveLastLoad(this@LocalLlmService, config)
+                        cachedStats = runCatching { engineManager.memoryStats() }.getOrNull()
                         lastError = null
                         phase = "loaded"
                         Notifier.cancelLocalModelStopped(this@LocalLlmService)
                     }
                 } catch (t: Throwable) {
                     runCatching { engineManager.unload() }
+                    cachedStats = null
                     if (token == operationToken) {
                         val name = config.modelName.ifBlank { config.modelId }
-                        lastError = LocalLlmErrors.fromThrowable(
+                        val base = LocalLlmErrors.fromThrowable(
                             t,
                             getString(R.string.local_models_load_summary, name),
                         )
+                        val fallback = buildString {
+                            if (config.backend != BackendPreference.CPU) {
+                                append("Requested backend: ${config.backend.label}")
+                                if (config.engine == EngineKind.LLAMA_CPP || config.engine == EngineKind.MNN) {
+                                    append(" · CPU fallback available")
+                                }
+                            }
+                            engineManager.lastError()?.takeIf { it.isNotBlank() }?.let {
+                                if (isNotEmpty()) append('\n')
+                                append(it)
+                            }
+                        }.ifBlank { null }
+                        lastError = LocalLlmErrors.withDiagnostics(base, fallback)
                         phase = "error"
                     }
                 }
@@ -253,6 +284,7 @@ class LocalLlmService : Service() {
                     )
                     lastError = unloadError
                 }
+                cachedStats = null
                 pendingConfig = null
                 if (token == operationToken) {
                     if (unloadError == null) {
@@ -261,6 +293,7 @@ class LocalLlmService : Service() {
                     } else {
                         phase = "error"
                     }
+                    Notifier.cancelLocalModelStopped(this@LocalLlmService)
                     publishStatusNow()
                 }
             }
@@ -320,24 +353,31 @@ class LocalLlmService : Service() {
     private fun isActiveService(): Boolean = !destroyed
 
     private fun publishStatusNow() {
+        if (LocalLifecycleRules.shouldCancelStoppedNotification(phase)) {
+            Notifier.cancelLocalModelStopped(this)
+        }
         val status = currentStatus()
         runCatching { LocalModelStore.writeStatus(this, status) }
         if (foregroundStarted) postNotification(status)
     }
 
+    /** Builds status from cached IO-thread stats; never touches native engines on main/Binder. */
     private fun currentStatus(): EngineStatus {
         val config = engineManager.currentConfig ?: pendingConfig
-        val stats = if (phase == "loaded") {
-            runCatching { engineManager.memoryStats() }.getOrNull()
-        } else {
-            null
-        }
+        val stats = if (phase == "loaded") cachedStats else null
         val rss = stats?.rssMb?.takeIf { it > 0.0 } ?: PreflightGuard.currentRssMb()
         val availableRam = stats?.availableRamMb ?: PreflightGuard.availableRamMb()
         val backendLabel = stats?.backendLabel?.takeIf { it.isNotBlank() }
             ?: config?.let { describeBackend(it) }
         val backendNote = stats?.backendNote?.takeIf { it.isNotBlank() }
             ?: config?.let { describeBackendNote(it) }
+        val backendReason = stats?.backendReason?.takeIf { it.isNotBlank() }
+            ?: BackendReason.from(
+                engine = config?.engine,
+                label = backendLabel,
+                note = backendNote,
+                requested = config?.backend,
+            )
         return EngineStatus(
             phase = phase,
             engine = config?.engine?.apiLabel,
@@ -357,6 +397,7 @@ class LocalLlmService : Service() {
             rssMb = rss,
             availableRamMb = availableRam,
             backendNote = backendNote,
+            backendReason = backendReason,
             moeStreaming = config?.moeStreaming ?: false,
             error = lastError?.message,
             errorDetails = lastError?.details?.takeIf { it.isNotBlank() },
@@ -429,7 +470,7 @@ class LocalLlmService : Service() {
                 text = getString(
                     R.string.local_models_notif_stats,
                     "$engine$backend",
-                    status.rssMb.toLong().coerceAtLeast(0L),
+                    PreflightGuard.formatRssLabel(status.rssMb),
                     formatRate(status.tokensPerSec),
                 )
                 big = buildString {

@@ -99,6 +99,29 @@ class NativeBridgeContractTest {
     }
 
     @Test
+    fun `manifest declares optional Adreno OpenCL native libraries inside application`() {
+        val manifest = listOf(File("src/main/AndroidManifest.xml"), File("app/src/main/AndroidManifest.xml"))
+            .first { it.isFile }
+            .readText()
+        val appStart = manifest.indexOf("<application")
+        val appEnd = manifest.indexOf("</application>")
+        assertTrue("Manifest has an application element", appStart >= 0 && appEnd > appStart)
+        val application = manifest.substring(appStart, appEnd)
+        val tags = Regex("""<uses-native-library\b[^>]*>""").findAll(application)
+            .map { it.value }
+            .toList()
+        listOf("libOpenCL.so", "libOpenCL-pixel.so", "libOpenCL_adreno.so", "libcdsprpc.so").forEach { lib ->
+            assertTrue(
+                "Missing optional uses-native-library for $lib inside <application>",
+                tags.any { tag ->
+                    tag.contains("android:name=\"$lib\"") &&
+                        tag.contains("android:required=\"false\"")
+                },
+            )
+        }
+    }
+
+    @Test
     fun `updater still points at the ShellForge repository and release version files exist`() {
         val updater = File("src/main/java/com/termfold/app/update/UpdateManager.kt")
             .takeIf { it.isFile }

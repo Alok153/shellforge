@@ -295,6 +295,12 @@ class LiteRtLmBackend(
             decodeTokensPerSec = decodeTokensPerSec,
             backendLabel = backendLabel,
             backendNote = backendNote,
+            backendReason = BackendReason.from(
+                engine = EngineKind.LITERT_LM,
+                label = backendLabel,
+                note = backendNote,
+                requested = cfg?.backend,
+            ),
         )
     }
 }

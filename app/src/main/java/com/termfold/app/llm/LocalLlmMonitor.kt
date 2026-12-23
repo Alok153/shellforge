@@ -35,28 +35,52 @@ object LocalLlmMonitor {
 
     private fun tick(app: Application, lastWiringKey: String): String {
         val markerPid = LocalModelStore.activePid(app)
+        val pidAlive = markerPid != null && LocalModelStore.isPidAlive(app, markerPid)
+        val markerDead = markerPid != null && !pidAlive
+        val markerMissing = markerPid == null
         val rawStatus = LocalModelStore.readStatusRaw(app)
-        if (markerPid != null && !LocalModelStore.isPidAlive(app, markerPid)) {
-            val wasLoaded = rawStatus.phase in setOf("loaded", "loading")
-            if (wasLoaded) {
+
+        // Ask the live loopback /health before changing any loading/loaded/stopped state.
+        val health = if (rawStatus.phase in setOf("loaded", "loading", "stopped", "error")) {
+            LocalHealthProbe.probe(app)
+        } else {
+            null
+        }
+        val healthLoaded = health != null && (health.loaded || health.phase == "loaded")
+        val healthLoading = health != null && health.phase == "loading"
+
+        if (healthLoaded) {
+            val reconciled = LocalStatusReconciler.reconcile(rawStatus, health)
+            if (reconciled != rawStatus) {
+                runCatching { LocalModelStore.writeStatus(app, reconciled) }
+            }
+            if (LocalLifecycleRules.shouldCancelStoppedNotification(reconciled.phase)) {
+                Notifier.cancelLocalModelStopped(app)
+            }
+        } else if (healthLoading) {
+            val reconciled = LocalStatusReconciler.reconcile(rawStatus, health)
+            if (reconciled != rawStatus) {
+                runCatching { LocalModelStore.writeStatus(app, reconciled) }
+            }
+            Notifier.cancelLocalModelStopped(app)
+        } else if (rawStatus.phase == "loading") {
+            // A multi-GB load may be running while the marker is briefly absent; never mark it
+            // stopped by kill detection while loading.
+            Notifier.cancelLocalModelStopped(app)
+        } else if (rawStatus.phase == "loaded" && (markerDead || markerMissing)) {
+            if (LocalLifecycleRules.shouldMarkStoppedAfterKill(
+                    storedPhase = rawStatus.phase,
+                    markerPresent = markerPid != null,
+                    pidAlive = pidAlive,
+                    healthLoaded = healthLoaded,
+                )
+            ) {
                 // The engine process vanished without onDestroy: LMKD, a native crash or system kill.
                 LocalModelStore.markStoppedAfterKill(app)
                 Notifier.notifyLocalModelStopped(app)
-            } else {
-                LocalModelStore.writeStatus(
-                    app,
-                    rawStatus.copy(
-                        phase = "stopped",
-                        error = null,
-                        updatedAt = System.currentTimeMillis(),
-                    ),
-                )
-                LocalModelStore.clearActiveMarker(app)
             }
-        } else if (markerPid == null && rawStatus.phase in setOf("loaded", "loading")) {
-            // Second safety net: status claims loaded but no active service marker exists.
-            LocalModelStore.markStoppedAfterKill(app)
-            Notifier.notifyLocalModelStopped(app)
+        } else if (markerDead && rawStatus.phase !in setOf("loaded", "loading")) {
+            LocalModelStore.clearActiveMarker(app)
         }
 
         if (!LocalModelStore.isWiringEnabled(app)) return ""
