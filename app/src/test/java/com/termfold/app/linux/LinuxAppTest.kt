@@ -98,6 +98,14 @@ class LinuxAppTest {
         assertFalse(app.copy(pkg = "bash").valid)
     }
 
+    @Test fun verifiedBadgeOnlyForTestedDevApps() {
+        for (pkg in listOf("arduino", "geany", "thonny", "firefox-esr", "x11-apps")) {
+            assertTrue(LinuxApp(pkg, pkg, true).verified)
+        }
+        assertFalse(LinuxApp("inkscape", "inkscape", true).verified)
+        assertFalse(LinuxApp("image-arduino", "demo", true, "demo", image = true).verified)
+    }
+
     @Test fun acceptsDebianPackageAndSeparateExecutableNames() {
         assertTrue(LinuxApp("x11-apps", "xclock", true).valid)
         assertTrue(LinuxApp("g++", "g++", false).valid)

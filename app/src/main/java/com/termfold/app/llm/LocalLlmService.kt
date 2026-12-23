@@ -325,7 +325,10 @@ class LocalLlmService : Service() {
         }
         val rss = stats?.rssMb?.takeIf { it > 0.0 } ?: PreflightGuard.currentRssMb()
         val availableRam = stats?.availableRamMb ?: PreflightGuard.availableRamMb()
-        val backendLabel = config?.let { describeBackend(it) }
+        val backendLabel = stats?.backendLabel?.takeIf { it.isNotBlank() }
+            ?: config?.let { describeBackend(it) }
+        val backendNote = stats?.backendNote?.takeIf { it.isNotBlank() }
+            ?: config?.let { describeBackendNote(it) }
         return EngineStatus(
             phase = phase,
             engine = config?.engine?.apiLabel,
@@ -340,8 +343,12 @@ class LocalLlmService : Service() {
             },
             modelBytes = config?.modelBytes ?: 0L,
             tokensPerSec = stats?.tokensPerSec ?: 0.0,
+            prefillTokensPerSec = stats?.prefillTokensPerSec ?: 0.0,
+            decodeTokensPerSec = stats?.decodeTokensPerSec ?: 0.0,
             rssMb = rss,
             availableRamMb = availableRam,
+            backendNote = backendNote,
+            moeStreaming = config?.moeStreaming ?: false,
             error = lastError,
             serverError = serverError,
             updatedAt = System.currentTimeMillis(),
@@ -349,17 +356,44 @@ class LocalLlmService : Service() {
     }
 
     private fun describeBackend(config: LoadConfig): String = when (config.engine) {
-        EngineKind.LLAMA_CPP ->
-            if (config.backend == BackendPreference.GPU) "CPU (GPU not compiled)" else "CPU"
-        EngineKind.LITERT_LM -> when (config.backend) {
-            BackendPreference.AUTO -> "Auto"
+        EngineKind.LLAMA_CPP -> when (config.backend) {
+            BackendPreference.AUTO -> "Auto (OpenCL, CPU fallback)"
             BackendPreference.CPU -> "CPU"
-            BackendPreference.GPU -> "GPU"
-            BackendPreference.NPU -> "NPU"
+            BackendPreference.GPU -> "OpenCL"
+            BackendPreference.HYBRID -> "GPU + CPU Hybrid"
+            BackendPreference.NPU -> "CPU (NPU only on LiteRT-LM)"
+        }
+        EngineKind.LITERT_LM -> when (config.backend) {
+            BackendPreference.AUTO -> "Auto (LiteRT CPU)"
+            BackendPreference.CPU -> "CPU"
+            BackendPreference.GPU -> "LiteRT GPU"
+            BackendPreference.HYBRID -> "LiteRT GPU"
+            BackendPreference.NPU -> "LiteRT NPU"
         }
         EngineKind.MNN -> when (config.backend) {
-            BackendPreference.GPU -> "OpenCL"
+            BackendPreference.GPU, BackendPreference.HYBRID -> "MNN OpenCL"
             else -> "CPU"
+        }
+    }
+
+    private fun describeBackendNote(config: LoadConfig): String? = when (config.engine) {
+        EngineKind.LLAMA_CPP -> when (config.backend) {
+            BackendPreference.AUTO -> "Uses Adreno OpenCL when available, otherwise CPU fallback"
+            BackendPreference.NPU -> NpuRuntime.explanation(false, EngineKind.LLAMA_CPP)
+            else -> null
+        }
+        EngineKind.LITERT_LM -> when (config.backend) {
+            BackendPreference.HYBRID -> "LiteRT-LM runs GPU; vision uses CPU"
+            BackendPreference.NPU -> NpuRuntime.explanation(
+                NpuRuntime.detect(extraNativeLibs = emptyList()),
+                EngineKind.LITERT_LM,
+            )
+            else -> null
+        }
+        EngineKind.MNN -> if (config.backend == BackendPreference.NPU) {
+            NpuRuntime.explanation(false, EngineKind.MNN)
+        } else {
+            null
         }
     }
 

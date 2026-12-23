@@ -19,15 +19,32 @@ enum class EngineKind(val displayName: String, val apiLabel: String) {
 
 /** Backend selection exposed in the Local Models picker. */
 enum class BackendPreference(val label: String) {
-    AUTO("Auto"),
-    CPU("CPU"),
-    GPU("GPU"),
-    NPU("NPU");
+    AUTO("Auto (Recommended)"),
+    CPU("CPU only"),
+    GPU("GPU (OpenCL)"),
+    HYBRID("GPU + CPU (Hybrid / MoE)"),
+    NPU("NPU / Accelerator");
+
+    val wantsGpu: Boolean get() = this == GPU || this == HYBRID || this == AUTO
 
     companion object {
-        fun fromKey(value: String?): BackendPreference =
-            entries.firstOrNull { it.name.equals(value, ignoreCase = true) || it.label.equals(value, ignoreCase = true) }
-                ?: AUTO
+        fun fromKey(value: String?): BackendPreference {
+            val raw = value?.trim().orEmpty()
+            if (raw.equals("GPU_CPU", ignoreCase = true) ||
+                raw.equals("GPU + CPU", ignoreCase = true) ||
+                raw.equals("Hybrid", ignoreCase = true)
+            ) {
+                return HYBRID
+            }
+            return entries.firstOrNull {
+                it.name.equals(raw, ignoreCase = true) ||
+                    it.label.equals(raw, ignoreCase = true) ||
+                    (raw.equals("Auto", ignoreCase = true) && it == AUTO) ||
+                    (raw.equals("GPU", ignoreCase = true) && it == GPU) ||
+                    (raw.equals("NPU", ignoreCase = true) && it == NPU) ||
+                    (raw.equals("CPU", ignoreCase = true) && it == CPU)
+            } ?: AUTO
+        }
     }
 }
 
@@ -45,7 +62,7 @@ data class LoadConfig(
     val contextSize: Int = 4096,
     val threads: Int = Runtime.getRuntime().availableProcessors().coerceIn(2, 8),
     val backend: BackendPreference = BackendPreference.AUTO,
-    /** llama.cpp KV cache type: q8_0 (default), f16 or q4_0. */
+    /** llama.cpp KV cache type: q8_0 (default CPU), f16 (GPU default) or q4_0. */
     val kvCacheType: String = "q8_0",
     val useMmap: Boolean = true,
     val flashAttention: Boolean = true,
@@ -59,6 +76,16 @@ data class LoadConfig(
     val mmprojPath: String? = null,
     /** Optional override for LiteRT-LM's maxNumTokens. */
     val maxNumTokens: Int? = null,
+    /** Detected sparse/large MoE model: keep routed experts in mmap/CPU storage. */
+    val moeStreaming: Boolean = false,
+    /** Known MoE model (architecture/name/A3B/tag detection). */
+    val isMoe: Boolean = false,
+    /** Device-cache budget for GPU-resident MoE experts in MiB (0 disables). */
+    val moeCacheMib: Int = 512,
+    /** Prompt KV cache reuse window in tokens. */
+    val cacheReuse: Int = 256,
+    /** Host RAM budget for reusable prompt KV state in MiB. */
+    val cacheRamMib: Int = 1024,
 ) {
     fun toJson(): JSONObject = JSONObject()
         .put("modelPath", modelPath)
@@ -77,6 +104,11 @@ data class LoadConfig(
         .put("cacheDir", cacheDir ?: JSONObject.NULL)
         .put("mmprojPath", mmprojPath ?: JSONObject.NULL)
         .put("maxNumTokens", maxNumTokens ?: JSONObject.NULL)
+        .put("moeStreaming", moeStreaming)
+        .put("isMoe", isMoe)
+        .put("moeCacheMib", moeCacheMib)
+        .put("cacheReuse", cacheReuse)
+        .put("cacheRamMib", cacheRamMib)
 
     companion object {
         fun fromJson(json: JSONObject): LoadConfig {
@@ -98,6 +130,11 @@ data class LoadConfig(
                 cacheDir = json.optStringOrNull("cacheDir"),
                 mmprojPath = json.optStringOrNull("mmprojPath"),
                 maxNumTokens = if (json.isNull("maxNumTokens")) null else json.optInt("maxNumTokens"),
+                moeStreaming = json.optBoolean("moeStreaming", false),
+                isMoe = json.optBoolean("isMoe", false),
+                moeCacheMib = json.optInt("moeCacheMib", 512),
+                cacheReuse = json.optInt("cacheReuse", 256),
+                cacheRamMib = json.optInt("cacheRamMib", 1024),
             )
         }
     }
@@ -166,8 +203,13 @@ data class EngineMemoryStats(
     val kvCacheBytes: Long = 0L,
     val contextTokens: Int = 0,
     val availableRamMb: Long? = null,
-    /** Most recent generation speed in tokens per second; 0 until a turn completes or ticks. */
+    /** Most recent generation (decode) speed in tokens per second; 0 until a turn completes or ticks. */
     val tokensPerSec: Double = 0.0,
+    val prefillTokensPerSec: Double = 0.0,
+    val decodeTokensPerSec: Double = 0.0,
+    /** Live resolved backend label, e.g. "Adreno OpenCL", "CPU", "LiteRT GPU", "MNN OpenCL". */
+    val backendLabel: String? = null,
+    val backendNote: String? = null,
 )
 
 /**
@@ -203,8 +245,12 @@ data class EngineStatus(
     val contextSize: Int = 0,
     val modelBytes: Long = 0L,
     val tokensPerSec: Double = 0.0,
+    val prefillTokensPerSec: Double = 0.0,
+    val decodeTokensPerSec: Double = 0.0,
     val rssMb: Double = 0.0,
     val availableRamMb: Long? = null,
+    val backendNote: String? = null,
+    val moeStreaming: Boolean = false,
     val error: String? = null,
     /** Loopback HTTP bind/configuration problem, independent of the model load state. */
     val serverError: String? = null,
@@ -223,8 +269,12 @@ data class EngineStatus(
         .put("contextSize", contextSize)
         .put("modelBytes", modelBytes)
         .put("tokensPerSec", tokensPerSec)
+        .put("prefillTokensPerSec", prefillTokensPerSec)
+        .put("decodeTokensPerSec", decodeTokensPerSec)
         .put("rssMb", rssMb)
         .put("availableRamMb", availableRamMb ?: JSONObject.NULL)
+        .put("backendNote", backendNote ?: JSONObject.NULL)
+        .put("moeStreaming", moeStreaming)
         .put("error", error ?: JSONObject.NULL)
         .put("serverError", serverError ?: JSONObject.NULL)
         .put("updatedAt", updatedAt)
@@ -240,8 +290,12 @@ data class EngineStatus(
             contextSize = json.optInt("contextSize", 0),
             modelBytes = json.optLong("modelBytes", 0L),
             tokensPerSec = json.optDouble("tokensPerSec", 0.0).let { if (it.isFinite()) it else 0.0 },
+            prefillTokensPerSec = json.optDouble("prefillTokensPerSec", 0.0).let { if (it.isFinite()) it else 0.0 },
+            decodeTokensPerSec = json.optDouble("decodeTokensPerSec", 0.0).let { if (it.isFinite()) it else 0.0 },
             rssMb = json.optDouble("rssMb", 0.0).let { if (it.isFinite()) it else 0.0 },
             availableRamMb = if (json.isNull("availableRamMb")) null else json.optLong("availableRamMb"),
+            backendNote = json.optStringOrNull("backendNote"),
+            moeStreaming = json.optBoolean("moeStreaming", false),
             error = json.optStringOrNull("error"),
             serverError = json.optStringOrNull("serverError"),
             updatedAt = json.optLong("updatedAt", 0L),

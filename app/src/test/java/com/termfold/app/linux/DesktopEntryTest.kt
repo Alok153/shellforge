@@ -70,7 +70,7 @@ class DesktopEntryTest {
             val bin = "/opt/OpenCode/ai.opencode"
             val entry = "/usr/share/applications/ai.opencode.desktop.desktop"
             put(bin).setExecutable(true)
-            put("/opt/OpenCode/chrome-sandbox")
+            put("/opt/OpenCode/libffmpeg.so")
             put("/var/lib/dpkg/info/opencode.list", "$bin\n$entry\n")
             put(entry, "[Desktop Entry]\nName=OpenCode\nType=Application\nIcon=ai.opencode\nExec=$bin %U")
             val app = LinuxApp("opencode","opencode",true)
@@ -90,11 +90,24 @@ class DesktopEntryTest {
                 writeText(contents)
             }
             put("usr/bin/client").setExecutable(true)
-            put("usr/lib/vendor/browser_crashpad_handler")
-            put("var/lib/dpkg/info/client.list", "/usr/bin/client\n/usr/lib/vendor/browser_crashpad_handler\n")
+            put("usr/lib/vendor/resources.pak")
+            put("var/lib/dpkg/info/client.list", "/usr/bin/client\n/usr/lib/vendor/resources.pak\n")
             val entry = desktopEntry(root, LinuxApp("client", "client", true))
             assertTrue(entry.electron)
             assertEquals("/usr/bin/client", entry.executable)
+            // Helper binaries alone must not misclassify a native GTK/wxWidgets app.
+            val native = Files.createTempDirectory("desktop-native").toFile()
+            try {
+                fun putN(path: String, contents: String = "") = native.resolve(path).apply {
+                    parentFile?.mkdirs()
+                    writeText(contents)
+                }
+                putN("usr/bin/audacity").setExecutable(true)
+                putN("usr/lib/audacity/browser_crashpad_handler")
+                putN("usr/lib/audacity/chrome-sandbox")
+                putN("var/lib/dpkg/info/audacity.list", "/usr/bin/audacity\n/usr/lib/audacity/browser_crashpad_handler\n/usr/lib/audacity/chrome-sandbox\n")
+                assertFalse(desktopEntry(native, LinuxApp("audacity", "audacity", true)).electron)
+            } finally { native.deleteRecursively() }
         } finally {
             root.deleteRecursively()
         }
@@ -104,7 +117,7 @@ class DesktopEntryTest {
         val root = Files.createTempDirectory("appimage-test").toFile()
         try {
             val app = LinuxApp("image-demo", "demo", true, "demo", image = true)
-            val marker = root.resolve("opt/termfold-images/demo/usr/lib/vendor/resources/app.asar")
+            val marker = root.resolve("opt/termfold-images/demo/usr/lib/vendor/chrome_100_percent.pak")
             marker.parentFile?.mkdirs()
             assertFalse(desktopEntry(root, app).electron)
             marker.writeText("fixture")

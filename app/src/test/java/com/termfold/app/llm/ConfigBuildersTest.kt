@@ -26,18 +26,34 @@ class ConfigBuildersTest {
 
     @Test
     fun `llama config defaults follow the Local Models contract`() {
+        // Auto prefers OpenCL when present and the JNI bridge falls back to CPU otherwise.
         val spec = LlamaConfigBuilder.build(load(EngineKind.LLAMA_CPP))
         assertEquals(4096, spec.contextSize)
         assertEquals(4, spec.threads)
         assertEquals(512, spec.batch)
         assertEquals(512, spec.ubatch)
-        assertEquals(0, spec.gpuLayers)
+        assertEquals(-1, spec.gpuLayers)
+        assertTrue(spec.openClRequested)
         assertEquals(0, spec.nCpuMoeLayers)
         assertTrue(spec.useMmap)
         assertEquals(LlamaConfigBuilder.GGML_TYPE_Q8_0, spec.kvTypeK)
         assertEquals(LlamaConfigBuilder.GGML_TYPE_Q8_0, spec.kvTypeV)
         assertEquals(LlamaConfigBuilder.FLASH_ATTN_ENABLED, spec.flashAttention)
         assertNull(spec.moeTensorPattern)
+        assertEquals(
+            mapOf(LlamaConfigBuilder.OPENCL_ADRENO_XMEM_ENV to "1"),
+            spec.environment,
+        )
+        assertEquals(0, spec.resolvedGpuLayers(openClAvailable = false))
+        assertEquals(-1, spec.resolvedGpuLayers(openClAvailable = true))
+
+        val cpu = LlamaConfigBuilder.build(
+            load(EngineKind.LLAMA_CPP, backend = BackendPreference.CPU),
+        )
+        assertEquals(0, cpu.gpuLayers)
+        assertFalse(cpu.openClRequested)
+        assertTrue(cpu.environment.isEmpty())
+        assertEquals(LlamaConfigBuilder.GGML_TYPE_Q8_0, cpu.kvTypeK)
     }
 
     @Test
@@ -80,11 +96,72 @@ class ConfigBuildersTest {
     }
 
     @Test
-    fun `llama GPU request stays on CPU because no GPU backend is compiled`() {
+    fun `llama GPU request enables OpenCL full offload f16 KV and Adreno xmem env`() {
+        val jvmDefaultThreads = Runtime.getRuntime().availableProcessors().coerceIn(2, 8)
         val spec = LlamaConfigBuilder.build(
-            load(EngineKind.LLAMA_CPP, backend = BackendPreference.GPU),
+            load(EngineKind.LLAMA_CPP, backend = BackendPreference.GPU)
+                .copy(threads = jvmDefaultThreads),
         )
-        assertEquals(0, spec.gpuLayers)
+        assertEquals(-1, spec.gpuLayers)
+        assertTrue(spec.openClRequested)
+        assertEquals(LlamaConfigBuilder.GGML_TYPE_F16, spec.kvTypeK)
+        assertEquals(LlamaConfigBuilder.GGML_TYPE_F16, spec.kvTypeV)
+        assertEquals(LlamaConfigBuilder.DEFAULT_GPU_THREADS, spec.threads)
+        assertEquals(
+            mapOf(LlamaConfigBuilder.OPENCL_ADRENO_XMEM_ENV to "1"),
+            spec.environment,
+        )
+        // Explicit CPU fallback yields no GPU layers.
+        assertEquals(0, spec.resolvedGpuLayers(openClAvailable = false))
+        assertNull(spec.moeTensorPattern)
+    }
+
+    @Test
+    fun `llama hybrid request offloads MoE experts and keeps f16 cache`() {
+        val spec = LlamaConfigBuilder.build(
+            load(EngineKind.LLAMA_CPP, backend = BackendPreference.HYBRID)
+                .copy(nCpuMoe = 24, kvCacheType = "f16"),
+        )
+        assertEquals(-1, spec.gpuLayers)
+        assertEquals(24, spec.nCpuMoeLayers)
+        assertEquals(LlamaConfigBuilder.GGML_TYPE_F16, spec.kvTypeK)
+        assertEquals(LlamaConfigBuilder.MOE_EXPERT_PATTERN, spec.moeTensorPattern)
+        assertEquals("1", spec.environment[LlamaConfigBuilder.OPENCL_ADRENO_XMEM_ENV])
+    }
+
+    @Test
+    fun `llama MoE disk streaming forces mmap carries cache fields and reports MoE pattern`() {
+        val streamed = LlamaConfigBuilder.build(
+            load(EngineKind.LLAMA_CPP, backend = BackendPreference.CPU)
+                .copy(
+                    contextSize = 0,
+                    isMoe = true,
+                    moeStreaming = true,
+                    useMmap = false,
+                    nCpuMoe = 0,
+                    moeCacheMib = 640,
+                    cacheReuse = 128,
+                    cacheRamMib = 512,
+                ),
+        )
+        assertEquals(4096, streamed.contextSize)
+        assertTrue(streamed.useMmap)
+        assertTrue(streamed.moeStreaming)
+        assertEquals(LlamaConfigBuilder.MOE_EXPERT_PATTERN, streamed.moeTensorPattern)
+        assertEquals(640L * 1024 * 1024, streamed.moeCacheBytes)
+        assertEquals(0.35f, streamed.moeCacheCpuShare, 0.0001f)
+        assertEquals(128, streamed.cacheReuse)
+        assertEquals(512, streamed.cacheRamMib)
+        assertEquals(0, streamed.gpuLayers)
+        assertEquals(LlamaConfigBuilder.GGML_TYPE_Q8_0, streamed.kvTypeK)
+
+        val expanded = LlamaConfigBuilder.build(
+            load(EngineKind.LLAMA_CPP, contextSize = 16384, backend = BackendPreference.CPU)
+                .copy(moeStreaming = true, moeCacheMib = 0),
+        )
+        assertEquals(16384, expanded.contextSize)
+        assertEquals(0L, expanded.moeCacheBytes)
+        assertEquals(0f, expanded.moeCacheCpuShare, 0.0001f)
     }
 
     @Test

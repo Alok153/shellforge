@@ -1,8 +1,12 @@
 package com.termfold.app.llm
 
 import android.content.Context
+import android.content.Intent
 import android.net.Uri
+import android.os.Build
+import android.os.Environment
 import android.provider.OpenableColumns
+import android.provider.Settings
 import androidx.documentfile.provider.DocumentFile
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
@@ -33,10 +37,18 @@ data class LocalModelEntry(
     val defaultBackend: BackendPreference = BackendPreference.CPU,
     val defaultContext: Int = 4096,
     val addedAt: Long = 0L,
+    val family: String = "",
+    val quant: String = "",
+    /** Path relative to the shared AKN ForgeFactory root, when stored there. */
+    val relativePath: String? = null,
+    /** Persisted SAF content URI when no direct POSIX path is accessible. */
+    val uriReference: String? = null,
 ) {
     val isImported: Boolean get() = source == "imported"
+    val isDownloadedOrReady: Boolean get() = source == "imported" || source == "external"
 
     fun exists(): Boolean {
+        if (!uriReference.isNullOrBlank() || path.startsWith("content://")) return true
         val file = File(path)
         return if (engine == EngineKind.MNN) {
             file.isDirectory && File(file, ModelFormatDetector.MNN_CONFIG).isFile
@@ -60,6 +72,10 @@ data class LocalModelEntry(
         .put("defaultBackend", defaultBackend.name)
         .put("defaultContext", defaultContext)
         .put("addedAt", addedAt)
+        .put("family", family)
+        .put("quant", quant)
+        .put("relativePath", relativePath ?: JSONObject.NULL)
+        .put("uriReference", uriReference ?: JSONObject.NULL)
 
     fun toLoadConfig(
         contextSize: Int = defaultContext,
@@ -71,6 +87,11 @@ data class LocalModelEntry(
         flashAttention: Boolean = true,
         nCpuMoe: Int = 0,
         cacheDir: String? = null,
+        moeStreaming: Boolean = false,
+        isMoe: Boolean = false,
+        moeCacheMib: Int = 512,
+        cacheReuse: Int = 256,
+        cacheRamMib: Int = 1024,
     ): LoadConfig = LoadConfig(
         modelPath = path,
         modelId = id,
@@ -92,6 +113,11 @@ data class LocalModelEntry(
             else -> mmprojPath
         },
         maxNumTokens = null,
+        moeStreaming = moeStreaming,
+        isMoe = isMoe,
+        moeCacheMib = moeCacheMib,
+        cacheReuse = cacheReuse,
+        cacheRamMib = cacheRamMib,
     )
 
     companion object {
@@ -110,6 +136,10 @@ data class LocalModelEntry(
             defaultBackend = BackendPreference.fromKey(json.optString("defaultBackend")),
             defaultContext = json.optInt("defaultContext", 4096),
             addedAt = json.optLong("addedAt", 0L),
+            family = json.optString("family"),
+            quant = json.optString("quant"),
+            relativePath = json.optStringOrNull("relativePath"),
+            uriReference = json.optStringOrNull("uriReference"),
         )
     }
 }
@@ -145,12 +175,39 @@ class LocalModelStore(private val context: Context) {
             val entries = readRegistry()
             val target = entries.firstOrNull { it.id == id } ?: return@synchronized false
             val file = File(target.path)
-            if (target.source == "curated") {
-                if (file.isDirectory) file.deleteRecursively()
-                else file.parentFile?.takeIf { it.parentFile?.absolutePath == modelsDir(context).absolutePath }
-                    ?.deleteRecursively()
-            } else {
-                if (file.isDirectory) file.deleteRecursively() else file.delete()
+            val root = forgeRoot(context)
+            val rel = target.relativePath ?: ForgeFactory.relativePath(root, file)
+            val hasUri = !target.uriReference.isNullOrBlank() || target.path.startsWith("content://")
+            val insideForge = rel != null && ForgeFactory.isSafeRelativePath(rel)
+            if (!hasUri) {
+                if (target.source == "curated" && insideForge) {
+                    if (file.isDirectory) {
+                        file.deleteRecursively()
+                    } else {
+                        val parent = file.parentFile
+                        val engineDir = ForgeFactory.engineDir(root, target.engine)
+                        if (parent != null && parent.parentFile?.absolutePath == engineDir.absolutePath) {
+                            parent.deleteRecursively()
+                        } else {
+                            file.delete()
+                        }
+                        target.mmprojPath?.takeIf { it.startsWith(root.absolutePath) }?.let { File(it).delete() }
+                    }
+                } else if (target.source == "curated") {
+                    if (file.isDirectory) file.deleteRecursively()
+                    else file.parentFile?.takeIf { it.parentFile?.absolutePath == modelsDir(context).absolutePath }
+                        ?.deleteRecursively()
+                } else if (!insideForge) {
+                    // Legacy imported copies live in app-private storage and are safe to delete.
+                    if (file.isDirectory) file.deleteRecursively() else file.delete()
+                }
+                // Zero-copy imported models directly in shared storage stay untouched; only the
+                // ShellForge index/registry entry is removed.
+            }
+            if (insideForge) {
+                runCatching {
+                    ForgeFactory.removeRegistry(ForgeFactory.registryFile(root), rel, target.id)
+                }
             }
             val remaining = entries.filter { it.id != id }
             saveRegistry(remaining)
@@ -159,8 +216,10 @@ class LocalModelStore(private val context: Context) {
     }
 
     /**
-     * Imports one SAF document as `.gguf` or `.litertlm`. MNN model directories must be
-     * imported with [importFolder] so `llm_config.json` and all weights stay together.
+     * Zero-copy import of `.gguf` or `.litertlm`. If the SAF document maps to a readable direct
+     * POSIX path (for example a file in shared storage / `AKN ForgeFactory`), that path is stored
+     * as-is. Otherwise the persisted content URI reference is recorded without copying gigabytes
+     * into app-private storage. MNN folders use [importFolder].
      */
     suspend fun importFile(uri: Uri, onProgress: (Float) -> Unit = {}): LocalModelEntry =
         withContext(Dispatchers.IO) {
@@ -198,63 +257,64 @@ class LocalModelStore(private val context: Context) {
                     "MNN model is a directory with llm_config.json and weights. Use Import folder.",
                 )
             }
-            val importDir = File(modelsDir(context), "imported").apply { mkdirs() }
-            val baseId = sanitize(displayName.substringBeforeLast('.'))
+            val directFile = directReadableFile(uri)
+            val baseId = sanitize(if (directFile != null) directFile.name else displayName.substringBeforeLast('.'))
             val id = uniqueId(baseId)
-            val dest = File(importDir, uniqueFileName(importDir, displayName))
-            val tmp = File(dest.parentFile, dest.name + ".part")
-            try {
-                resolver.openInputStream(uri)?.use { input ->
-                    FileOutputStream(tmp).use { out ->
-                        val buf = ByteArray(256 * 1024)
-                        var total = 0L
-                        while (true) {
-                            currentCoroutineContext().ensureActive()
-                            val n = input.read(buf)
-                            if (n < 0) break
-                            out.write(buf, 0, n)
-                            total += n
-                            val expected = if (reportedSize > 0) reportedSize else 0L
-                            if (expected > 0) {
-                                onProgress((total.toFloat() / expected).coerceIn(0f, 1f))
-                            }
-                        }
-                    }
-                } ?: throw IOException("Could not open $displayName")
-                if (!tmp.renameTo(dest)) {
-                    tmp.copyTo(dest, overwrite = true)
-                    tmp.delete()
+            val entry = if (directFile != null) {
+                val size = directFile.length().takeIf { it > 0L }
+                    ?: reportedSize.coerceAtLeast(0L)
+                val root = forgeRoot(context)
+                val relative = ForgeFactory.relativePath(root, directFile)
+                LocalModelEntry(
+                    id = id,
+                    name = displayName.substringBeforeLast('.').ifBlank { displayName },
+                    engine = engine,
+                    path = directFile.absolutePath,
+                    sizeBytes = size,
+                    source = "imported",
+                    mmprojPath = if (engine == EngineKind.LITERT_LM) "builtin" else null,
+                    supportsVision = engine == EngineKind.LITERT_LM,
+                    defaultBackend = if (engine == EngineKind.LITERT_LM) BackendPreference.AUTO else BackendPreference.CPU,
+                    defaultContext = 4096,
+                    addedAt = System.currentTimeMillis(),
+                    quant = ForgeFactory.quantForVariant(
+                        LocalModelVariant("import", "", listOf(CatalogFile(directFile.name, "", size))),
+                    ),
+                    relativePath = relative,
+                )
+            } else {
+                runCatching {
+                    resolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 }
-            } catch (t: Throwable) {
-                tmp.delete()
-                dest.delete()
-                throw t
+                val size = reportedSize.takeIf { it > 0L }
+                    ?: DocumentFile.fromSingleUri(context, uri)?.length()?.takeIf { it > 0L }
+                    ?: 0L
+                LocalModelEntry(
+                    id = id,
+                    name = displayName.substringBeforeLast('.').ifBlank { displayName },
+                    engine = engine,
+                    path = uri.toString(),
+                    sizeBytes = size,
+                    source = "imported",
+                    mmprojPath = if (engine == EngineKind.LITERT_LM) "builtin" else null,
+                    supportsVision = engine == EngineKind.LITERT_LM,
+                    defaultBackend = if (engine == EngineKind.LITERT_LM) BackendPreference.AUTO else BackendPreference.CPU,
+                    defaultContext = 4096,
+                    addedAt = System.currentTimeMillis(),
+                    quant = ForgeFactory.quantForVariant(
+                        LocalModelVariant("import", "", listOf(CatalogFile(displayName, "", size))),
+                    ),
+                    uriReference = uri.toString(),
+                )
             }
-            if (dest.length() <= 0L) {
-                dest.delete()
-                throw IOException("$displayName is empty")
-            }
-            val entry = LocalModelEntry(
-                id = id,
-                name = displayName.substringBeforeLast('.').ifBlank { displayName },
-                engine = engine,
-                path = dest.absolutePath,
-                sizeBytes = dest.length(),
-                source = "imported",
-                mmprojPath = if (engine == EngineKind.LITERT_LM) "builtin" else null,
-                supportsVision = engine == EngineKind.LITERT_LM,
-                defaultBackend = if (engine == EngineKind.LITERT_LM) BackendPreference.AUTO else BackendPreference.CPU,
-                defaultContext = 4096,
-                addedAt = System.currentTimeMillis(),
-            )
             upsert(entry)
             onProgress(1f)
             entry
         }
 
     /**
-     * Copies an entire SAF folder. Auto-detects MNN only when the folder has `llm_config.json`
-     * (at its root); other folders are rejected with a clear message instead of silently broken.
+     * Zero-copy MNN folder import. Stores a direct POSIX folder path when accessible or a
+     * persisted SAF tree URI reference otherwise; `llm_config.json` must be at the top level.
      */
     suspend fun importFolder(uri: Uri, onProgress: (Float) -> Unit = {}): LocalModelEntry =
         withContext(Dispatchers.IO) {
@@ -272,64 +332,66 @@ class LocalModelStore(private val context: Context) {
                         "llm_config.json at the top level. Import .gguf or .litertlm files with Import file.",
                 )
             }
-            val importDir = File(modelsDir(context), "imported").apply { mkdirs() }
-            val baseId = sanitize(tree.name ?: "mnn-model")
+            val directDir = directReadableFile(uri)?.takeIf { it.isDirectory }
+                ?: SafPathResolver.directPathFromUriString(uri.toString(), externalRootPath())
+                    ?.let(::File)
+                    ?.takeIf { it.isDirectory && File(it, ModelFormatDetector.MNN_CONFIG).isFile }
+            val baseId = sanitize(tree.name ?: directDir?.name ?: "mnn-model")
             val id = uniqueId(baseId)
-            val dirName = uniqueFolderName(importDir, tree.name ?: id)
-            val targetDir = File(importDir, dirName)
-            val totalKnown = collected.sumOf { it.first.length().coerceAtLeast(0L) }
-            var copied = 0L
-            try {
-                targetDir.mkdirs()
-                for ((doc, relPath) in collected) {
-                    currentCoroutineContext().ensureActive()
-                    val outFile = File(targetDir, relPath.replace('/', File.separatorChar))
-                    if (!outFile.canonicalPath.startsWith(targetDir.canonicalPath + File.separator)) {
-                        throw IOException("Unsafe path in MNN folder: $relPath")
-                    }
-                    outFile.parentFile?.mkdirs()
-                    context.contentResolver.openInputStream(doc.uri)?.use { input ->
-                        FileOutputStream(outFile).use { out ->
-                            val buf = ByteArray(256 * 1024)
-                            while (true) {
-                                currentCoroutineContext().ensureActive()
-                                val n = input.read(buf)
-                                if (n < 0) break
-                                out.write(buf, 0, n)
-                                copied += n
-                                if (totalKnown > 0) {
-                                    onProgress((copied.toFloat() / totalKnown).coerceIn(0f, 1f))
-                                }
-                            }
-                        }
-                    } ?: throw IOException("Could not read ${doc.name ?: relPath}")
+            val total = directDir?.let { dir ->
+                runCatching {
+                    dir.walkTopDown().filter { it.isFile }.sumOf { it.length() }
+                }.getOrDefault(0L)
+            } ?: collected.sumOf { it.first.length().coerceAtLeast(0L) }
+            val entry = if (directDir != null) {
+                val root = forgeRoot(context)
+                val relative = ForgeFactory.relativePath(root, directDir)
+                LocalModelEntry(
+                    id = id,
+                    name = tree.name?.ifBlank { "MNN model" } ?: "MNN model",
+                    engine = EngineKind.MNN,
+                    path = directDir.absolutePath,
+                    sizeBytes = total,
+                    source = "imported",
+                    supportsVision = false,
+                    defaultBackend = BackendPreference.CPU,
+                    defaultContext = 4096,
+                    addedAt = System.currentTimeMillis(),
+                    quant = "int4",
+                    relativePath = relative,
+                )
+            } else {
+                runCatching {
+                    context.contentResolver.takePersistableUriPermission(
+                        uri,
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
+                    )
                 }
-            } catch (t: Throwable) {
-                targetDir.deleteRecursively()
-                throw t
+                LocalModelEntry(
+                    id = id,
+                    name = tree.name?.ifBlank { "MNN model" } ?: "MNN model",
+                    engine = EngineKind.MNN,
+                    path = uri.toString(),
+                    sizeBytes = total,
+                    source = "imported",
+                    supportsVision = false,
+                    defaultBackend = BackendPreference.CPU,
+                    defaultContext = 4096,
+                    addedAt = System.currentTimeMillis(),
+                    quant = "int4",
+                    uriReference = uri.toString(),
+                )
             }
-            val total = targetDir.walkTopDown().filter { it.isFile }.sumOf { it.length() }
-            val entry = LocalModelEntry(
-                id = id,
-                name = tree.name?.ifBlank { "MNN model" } ?: "MNN model",
-                engine = EngineKind.MNN,
-                path = targetDir.absolutePath,
-                sizeBytes = total,
-                source = "imported",
-                supportsVision = false,
-                defaultBackend = BackendPreference.CPU,
-                defaultContext = 4096,
-                addedAt = System.currentTimeMillis(),
-            )
             upsert(entry)
             onProgress(1f)
             entry
         }
 
     /**
-     * Downloads a curated model variant (and optionally its `+mmproj` projector) into app storage
-     * and records it in the registry. Existing complete files are reused, so an interrupted
-     * download can be resumed with the same button.
+     * Downloads a curated model variant (and optionally its `+mmproj` projector) directly into
+     * the shared `AKN ForgeFactory/{gguf,litertlm,mnn}` folders when All Files Access is granted,
+     * falling back to app-private storage otherwise. Existing complete files are reused, so an
+     * interrupted download can be resumed with the same button.
      */
     suspend fun downloadCurated(
         card: LocalModelCatalogEntry,
@@ -338,13 +400,20 @@ class LocalModelStore(private val context: Context) {
         onProgress: (Float) -> Unit = {},
     ): LocalModelEntry = withContext(Dispatchers.IO) {
         val total = variant.sizeBytes + if (includeMmproj) variant.mmprojSizeBytes else 0L
-        val targetDir = File(modelsDir(context), sanitize("${card.id}-${variant.id}"))
+        val root = forgeRoot(context)
+        val externalDir = ForgeFactory.engineDir(root, card.engine)
+        val useExternal = hasStoragePermission(context) && runCatching {
+            externalDir.mkdirs()
+            externalDir.isDirectory && externalDir.canWrite()
+        }.getOrDefault(false)
+        val baseDir = if (useExternal) externalDir else modelsDir(context)
+        val targetDir = File(baseDir, sanitize("${card.id}-${variant.id}"))
         val preflight = PreflightGuard.preflight(
             context = context,
             modelBytes = total,
             contextSize = card.defaultContext,
             engine = card.engine,
-            storagePath = modelsDir(context),
+            storagePath = baseDir,
         )
         if (!preflight.canDownload) {
             throw IllegalStateException(preflight.blockReason ?: "Not enough free storage for this model")
@@ -399,7 +468,7 @@ class LocalModelStore(private val context: Context) {
                     connectTimeout = 20_000
                     readTimeout = 45_000
                     instanceFollowRedirects = true
-                    setRequestProperty("User-Agent", "ShellForge/2.8 local-models")
+                    setRequestProperty("User-Agent", "ShellForge/2.9 local-models")
                     setRequestProperty("Accept", "*/*")
                     if (existingPart > 0L) setRequestProperty("Range", "bytes=$existingPart-")
                 }
@@ -462,6 +531,7 @@ class LocalModelStore(private val context: Context) {
         } else {
             File(targetDir, variant.files.first().relativePath).absolutePath
         }
+        val relative = if (useExternal) ForgeFactory.relativePath(root, File(modelPath)) else null
         val entry = LocalModelEntry(
             id = "${card.id}-${variant.id}",
             name = "${card.name} · ${variant.label}",
@@ -473,20 +543,164 @@ class LocalModelStore(private val context: Context) {
             variantId = variant.id,
             variantLabel = variant.label,
             mmprojPath = mmprojPath,
-            supportsVision = card.engine == EngineKind.LITERT_LM && includeMmproj,
+            supportsVision = includeMmproj && (card.engine == EngineKind.LITERT_LM || variant.mmprojFile != null),
             defaultBackend = card.defaultBackend,
             defaultContext = card.defaultContext,
             addedAt = System.currentTimeMillis(),
+            family = card.family,
+            quant = ForgeFactory.quantForVariant(variant),
+            relativePath = relative,
         )
         upsert(entry)
         onProgress(1f)
         entry
     }
 
+    fun externalRootPath(): String = externalRootPath(context)
+
+    private fun directReadableFile(uri: Uri): File? {
+        val direct = SafPathResolver.directPathFromUriString(uri.toString(), externalRootPath())
+            ?: return null
+        return runCatching { File(direct) }.getOrNull()?.takeIf { it.exists() && it.canRead() }
+    }
+
+    /**
+     * Scans `/storage/emulated/0/AKN ForgeFactory/{gguf,litertlm,mnn}` and adds/refreshes entries
+     * under Downloaded / Ready. Existing curated entries are enriched rather than duplicated.
+     */
+    suspend fun scanExternal(): List<LocalModelEntry> = withContext(Dispatchers.IO) {
+        if (!hasStoragePermission(context)) return@withContext emptyList()
+        val root = forgeRoot(context)
+        if (!root.isDirectory) return@withContext emptyList()
+        val records = ForgeFactory.readRegistry(ForgeFactory.registryFile(root))
+        val byRelative = records.associateBy { it.relativePath }
+        val scanned = ArrayList<LocalModelEntry>()
+
+        fun recordFor(relative: String, directoryRelative: String? = null): ForgeFactoryRecord? {
+            byRelative[relative]?.let { return it }
+            if (directoryRelative != null) {
+                return records.firstOrNull {
+                    it.relativePath == directoryRelative || it.relativePath.startsWith("$directoryRelative/")
+                }
+            }
+            return null
+        }
+
+        fun addEntry(
+            file: File,
+            engine: EngineKind,
+            sizeBytes: Long,
+            mmproj: File? = null,
+        ) {
+            val relative = ForgeFactory.relativePath(root, file) ?: return
+            val record = recordFor(relative, if (file.isDirectory) relative else null)
+            val baseName = if (file.isDirectory) file.name else file.nameWithoutExtension
+            val id = record?.id?.takeIf { it.isNotBlank() } ?: ("ext-" + sanitize(relative).take(48))
+            val family = record?.family.orEmpty()
+            val quant = record?.quant?.takeIf { it.isNotBlank() }
+                ?: run {
+                    val label = record?.variant ?: baseName
+                    Regex("(?i)(Q\\d(?:_[A-Z]+)?(?:_[KLM])?|IQ\\d(?:_[A-Z]+)?|F16|BF16|F32|INT[48])")
+                        .find(label)?.value?.uppercase(Locale.US)
+                        ?: if (engine == EngineKind.MNN) "int4" else "default"
+                }
+            scanned += LocalModelEntry(
+                id = id,
+                name = record?.variant?.takeIf { it.isNotBlank() }?.let { "$baseName · $it" } ?: baseName,
+                engine = engine,
+                path = file.absolutePath,
+                sizeBytes = sizeBytes,
+                source = "external",
+                variantLabel = record?.variant.orEmpty(),
+                mmprojPath = mmproj?.absolutePath,
+                supportsVision = engine == EngineKind.LITERT_LM || mmproj != null,
+                defaultBackend = if (engine == EngineKind.LITERT_LM) BackendPreference.AUTO else BackendPreference.CPU,
+                defaultContext = 4096,
+                addedAt = record?.addedAt?.takeIf { it > 0L } ?: file.lastModified(),
+                family = family,
+                quant = quant,
+                relativePath = relative,
+            )
+        }
+
+        // GGUF files (skip standalone mmproj projectors; attach sibling projectors to main model).
+        val ggufRoot = ForgeFactory.engineDir(root, EngineKind.LLAMA_CPP)
+        val ggufFiles = ggufRoot.walkTopDown().filter { it.isFile && it.name.endsWith(".gguf", ignoreCase = true) }.toList()
+        ggufFiles.groupBy { it.parentFile }.forEach { (dir, files) ->
+            val projectors = files.filter { it.name.contains("mmproj", ignoreCase = true) }
+            files.filterNot { it.name.contains("mmproj", ignoreCase = true) }.forEach { model ->
+                val sibling = projectors.firstOrNull { it.parentFile == model.parentFile }
+                addEntry(model, EngineKind.LLAMA_CPP, model.length(), sibling)
+            }
+        }
+
+        // LiteRT-LM packages.
+        val litertRoot = ForgeFactory.engineDir(root, EngineKind.LITERT_LM)
+        litertRoot.walkTopDown()
+            .filter { it.isFile && it.name.endsWith(".litertlm", ignoreCase = true) }
+            .forEach { addEntry(it, EngineKind.LITERT_LM, it.length()) }
+
+        // MNN folders: deepest directory that carries llm_config.json.
+        val mnnRoot = ForgeFactory.engineDir(root, EngineKind.MNN)
+        fun scanMnn(dir: File) {
+            if (!dir.isDirectory) return
+            if (File(dir, ModelFormatDetector.MNN_CONFIG).isFile) {
+                val size = runCatching {
+                    dir.walkTopDown().filter { it.isFile }.sumOf { it.length() }
+                }.getOrDefault(0L)
+                addEntry(dir, EngineKind.MNN, size)
+                return
+            }
+            dir.listFiles()?.filter { it.isDirectory }?.forEach(::scanMnn)
+        }
+        scanMnn(mnnRoot)
+
+        if (scanned.isEmpty()) return@withContext emptyList()
+        synchronized(lock) {
+            val internal = readRegistry()
+            val byPath = internal.associateBy { it.path }
+            val byRel = internal.mapNotNull { e -> e.relativePath?.let { it to e } }.toMap()
+            val merged = internal.toMutableList()
+            scanned.forEach { candidate ->
+                val existingIndex = merged.indexOfFirst { it.path == candidate.path || (candidate.relativePath != null && it.relativePath == candidate.relativePath) }
+                if (existingIndex >= 0) {
+                    val existing = merged[existingIndex]
+                    merged[existingIndex] = existing.copy(
+                        family = existing.family.ifBlank { candidate.family },
+                        quant = existing.quant.ifBlank { candidate.quant },
+                        relativePath = existing.relativePath ?: candidate.relativePath,
+                        mmprojPath = existing.mmprojPath ?: candidate.mmprojPath,
+                        supportsVision = existing.supportsVision || candidate.supportsVision,
+                        sizeBytes = if (existing.sizeBytes > 0) existing.sizeBytes else candidate.sizeBytes,
+                    )
+                } else {
+                    val unique = if (merged.any { it.id == candidate.id }) {
+                        candidate.copy(id = uniqueId(candidate.id, merged))
+                    } else {
+                        candidate
+                    }
+                    merged += unique
+                }
+            }
+            saveRegistry(merged)
+        }
+        scanned.distinctBy { it.path }
+    }
+
     private fun upsert(entry: LocalModelEntry) {
         synchronized(lock) {
             val entries = readRegistry().filter { it.id != entry.id } + entry
             saveRegistry(entries)
+            val root = forgeRoot(context)
+            val hasDirectForgePath = entry.relativePath != null ||
+                runCatching { entry.path.startsWith(root.canonicalPath + File.separator) }.getOrDefault(false)
+            if (hasDirectForgePath && entry.source != "external") {
+                runCatching {
+                    ForgeFactory.recordFor(entry, root)?.let { record ->
+                        ForgeFactory.upsertRegistry(ForgeFactory.registryFile(root), record)
+                    }
+                }
+            }
         }
     }
 
@@ -510,8 +724,10 @@ class LocalModelStore(private val context: Context) {
         writeTextAtomic(File(localDir(context), "registry.json"), array.toString(2))
     }
 
-    private fun uniqueId(base: String): String {
-        val existing = readRegistry().map { it.id }.toSet()
+    private fun uniqueId(base: String): String = uniqueId(base, readRegistry())
+
+    private fun uniqueId(base: String, entries: List<LocalModelEntry>): String {
+        val existing = entries.map { it.id }.toSet()
         val clean = base.ifBlank { "local-model" }
         if (clean !in existing) return clean
         var n = 2
@@ -536,6 +752,41 @@ class LocalModelStore(private val context: Context) {
             "Android stopped the Local Models engine to free memory. Tap Reload to start it again."
 
         private val lock = Any()
+
+        fun externalRootPath(context: Context): String {
+            val external = runCatching { Environment.getExternalStorageDirectory().absolutePath }.getOrNull()
+            return external?.takeIf { it.isNotBlank() } ?: "/storage/emulated/0"
+        }
+
+        fun forgeRoot(context: Context): File =
+            ForgeFactory.rootDir(File(externalRootPath(context)))
+
+        /** Android 11+ requires All Files Access to read/write the shared AKN ForgeFactory folder. */
+        fun hasStoragePermission(context: Context): Boolean {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                return runCatching { Environment.isExternalStorageManager() }.getOrDefault(false)
+            }
+            return runCatching {
+                context.checkSelfPermission(android.Manifest.permission.READ_EXTERNAL_STORAGE) ==
+                    android.content.pm.PackageManager.PERMISSION_GRANTED ||
+                    context.checkSelfPermission(android.Manifest.permission.WRITE_EXTERNAL_STORAGE) ==
+                    android.content.pm.PackageManager.PERMISSION_GRANTED
+            }.getOrDefault(false)
+        }
+
+        fun storagePermissionIntent(context: Context): Intent? =
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                runCatching {
+                    Intent(
+                        Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                        Uri.parse("package:${context.packageName}"),
+                    )
+                }.getOrElse {
+                    Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)
+                }
+            } else {
+                null
+            }
 
         fun localDir(context: Context): File =
             File(context.filesDir, "local_llm").apply { mkdirs() }

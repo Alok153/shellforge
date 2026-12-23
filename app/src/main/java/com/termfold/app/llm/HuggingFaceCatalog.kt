@@ -46,9 +46,10 @@ data class HfCatalogCache(
 /**
  * Live Hugging Face catalog for the Local Models download tab.
  *
- * Only two authors are queried: `taobao-mnn` for MNN folders containing `llm_config.json` and
- * `litert-community` for repositories shipping `.litertlm` files. Every parser/filter is pure and
- * covered by JVM tests; [sync] only does the HTTP calls and delegates to those functions.
+ * Trusted authors are queried for MNN folders (`taobao-mnn`), LiteRT-LM packages
+ * (`litert-community`) and GGUF repositories (`unsloth`, `bartowski`, `Qwen`, `ggml-org`,
+ * `mradermacher`). A direct GGUF search covers any other Hugging Face author. Every parser/filter
+ * is pure and covered by JVM tests; [sync]/[searchGguf] only perform HTTP calls.
  *
  * Media-generation, speech/ASR/TTS, embedding/reranker and classifier repositories are excluded.
  * `.task` and `.tflite` files are never included, even when a repository ships them next to a
@@ -57,6 +58,19 @@ data class HfCatalogCache(
 object HuggingFaceCatalog {
     const val AUTHOR_MNN = "taobao-mnn"
     const val AUTHOR_LITERT = "litert-community"
+    const val AUTHOR_UNSLOTH = "unsloth"
+    const val AUTHOR_BARTOWSKI = "bartowski"
+    const val AUTHOR_QWEN = "Qwen"
+    const val AUTHOR_GGML = "ggml-org"
+    const val AUTHOR_MRADERMACHER = "mradermacher"
+    val GGUF_AUTHORS: List<String> = listOf(
+        AUTHOR_UNSLOTH,
+        AUTHOR_BARTOWSKI,
+        AUTHOR_QWEN,
+        AUTHOR_GGML,
+        AUTHOR_MRADERMACHER,
+    )
+    val SYNC_AUTHORS: List<String> = listOf(AUTHOR_MNN, AUTHOR_LITERT) + GGUF_AUTHORS
     const val CACHE_FILE = "local_llm/hf_catalog_cache.json"
 
     private const val LIST_BASE = "https://huggingface.co/api/models"
@@ -67,6 +81,13 @@ object HuggingFaceCatalog {
         "$LIST_BASE?author=$author&limit=100&expand[]=siblings&expand[]=tags"
 
     fun detailUrl(repo: String): String = "$DETAIL_BASE/$repo?blobs=true"
+
+    /** Direct Hugging Face search restricted to GGUF repositories, newest popular first. */
+    fun searchUrl(query: String): String {
+        val encoded = java.net.URLEncoder.encode(query.trim(), "UTF-8").replace("+", "%20")
+        return "$LIST_BASE?search=$encoded&filter=gguf&limit=30&sort=downloads&direction=-1" +
+            "&expand[]=siblings&expand[]=tags"
+    }
 
     fun resolveUrl(repo: String, path: String): String {
         val encoded = path.split('/').joinToString("/") { segment ->
@@ -133,13 +154,31 @@ object HuggingFaceCatalog {
         if (!summary.id.startsWith("$author/")) return false
         if (!isAllowedTextRepo(summary.id, summary.tags, summary.pipelineTag)) return false
         if (summary.siblings.isEmpty()) return true
-        return when (author) {
-            AUTHOR_LITERT -> summary.siblings.any { it.lowercase(Locale.US).endsWith(".litertlm") }
-            AUTHOR_MNN -> summary.siblings.any {
-                it.substringAfterLast('/').equals(ModelFormatDetector.MNN_CONFIG, ignoreCase = true)
+        val siblings = summary.siblings.map { it.lowercase(Locale.US) }
+        return when {
+            author == AUTHOR_LITERT -> siblings.any { it.endsWith(".litertlm") }
+            author == AUTHOR_MNN -> siblings.any {
+                it.substringAfterLast('/') == ModelFormatDetector.MNN_CONFIG
             }
+            author in GGUF_AUTHORS -> siblings.any { isUsableGgufName(it) }
             else -> false
         }
+    }
+
+    /** Search results can come from any author: require a real non-split GGUF weight file. */
+    fun isGgufCandidate(summary: HfRepoSummary): Boolean {
+        if (!isAllowedTextRepo(summary.id, summary.tags, summary.pipelineTag)) return false
+        if (summary.siblings.isEmpty()) return true
+        return summary.siblings.any { isUsableGgufName(it.lowercase(Locale.US)) }
+    }
+
+    fun isUsableGgufName(lowerPath: String): Boolean {
+        if (!lowerPath.endsWith(".gguf")) return false
+        val name = lowerPath.substringAfterLast('/')
+        if (name.contains("mmproj")) return false
+        if (Regex("""-\d{5}-of-\d{5}\.gguf$""").containsMatchIn(name)) return false
+        if (lowerPath.startsWith("mtp/") || lowerPath.contains("/mtp/")) return false
+        return true
     }
 
     /** Builds one catalog card from a detail response, or null when the repo is unsupported. */
@@ -149,7 +188,7 @@ object HuggingFaceCatalog {
         return when (author) {
             AUTHOR_LITERT -> buildLitertEntry(detail)
             AUTHOR_MNN -> buildMnnEntry(detail)
-            else -> null
+            else -> buildGgufEntry(detail)
         }
     }
 
@@ -178,6 +217,10 @@ object HuggingFaceCatalog {
         "text-classification",
         "token-classification",
         "reranking",
+        "audio-text-to-text",
+        "video-text-to-text",
+        "image-audio-text-to-text",
+        "any-to-any",
     )
 
     private val blockedTags = setOf(
@@ -342,6 +385,135 @@ object HuggingFaceCatalog {
         )
     }
 
+    private val quantPreference = listOf(
+        "Q4_K_M", "Q3_K_M", "Q5_K_M", "IQ4_XS", "Q8_0", "UD-Q4_K_XL", "UD-Q2_K_XL",
+        "Q4_K_S", "Q3_K_S", "Q4_0", "Q5_K_S", "Q6_K",
+    )
+
+    private fun ggufQuantLabel(path: String): String? {
+        val name = path.substringAfterLast('/').removeSuffix(".gguf").removeSuffix(".GGUF")
+        val match = Regex("""(?i)(UD[-_])?(IQ\d(?:_[A-Z0-9]+)?|Q\d(?:_[A-Z0-9]+)*|F16|BF16)""")
+            .find(name) ?: return null
+        return match.value.uppercase(Locale.US).replace('_', '_')
+    }
+
+    private fun buildGgufEntry(detail: HfRepoDetail): LocalModelCatalogEntry? {
+        val weights = detail.files.filter { file ->
+            file.sizeBytes > 0L &&
+                isUsableGgufName(file.path.lowercase(Locale.US)) &&
+                safeRelativePath(file.path)
+        }
+        if (weights.isEmpty()) return null
+        val candidates = weights.mapNotNull { file ->
+            val quant = ggufQuantLabel(file.path)
+            if (quant == null || quant !in quantPreference) null else quant to file
+        }.groupBy({ it.first }, { it.second })
+        val chosen = quantPreference.mapNotNull { quant ->
+            candidates[quant]?.minByOrNull { it.path.count { ch -> ch == '/' } }
+        }.take(4)
+        if (chosen.isEmpty()) return null
+        val projectorFile = detail.files
+            .filter { file ->
+                file.sizeBytes > 0L && file.path.lowercase(Locale.US).endsWith(".gguf") &&
+                    file.path.lowercase(Locale.US).contains("mmproj")
+            }
+            .minWithOrNull(
+                compareBy(
+                    {
+                        val lower = it.path.lowercase(Locale.US)
+                        when {
+                            lower.contains("f16") -> 0
+                            lower.contains("bf16") -> 1
+                            lower.contains("q8") -> 2
+                            else -> 3
+                        }
+                    },
+                    { it.sizeBytes },
+                ),
+            )
+        val variants = chosen.mapIndexed { index, file ->
+            val quant = ggufQuantLabel(file.path) ?: "Q${index}"
+            LocalModelVariant(
+                id = "v$index-" + quant.lowercase(Locale.US).replace(Regex("[^a-z0-9]+"), "-"),
+                label = quant,
+                files = listOf(
+                    CatalogFile(
+                        relativePath = file.path,
+                        url = resolveUrl(detail.id, file.path),
+                        sizeBytes = file.sizeBytes,
+                    ),
+                ),
+                mmprojFile = projectorFile?.let { mm ->
+                    CatalogFile(
+                        relativePath = mm.path,
+                        url = resolveUrl(detail.id, mm.path),
+                        sizeBytes = mm.sizeBytes,
+                    )
+                },
+                note = file.path,
+            )
+        }
+        val repoName = detail.id.substringAfter('/')
+        val family = deriveFamily(repoName)
+        val summaryName = repoName
+            .removeSuffix("-GGUF").removeSuffix("-gguf")
+            .replace(Regex("[-_]+"), " ")
+            .trim()
+        val isMoe = MoeDetector.looksLikeMoe(detail.id, detail.tags)
+        val vision = projectorFile != null && detectVision(detail.id, detail.tags, detail.pipelineTag)
+        val hash = shortHash(detail.id)
+        return LocalModelCatalogEntry(
+            id = "hf-gguf-$hash",
+            name = summaryName.ifBlank { repoName }.take(72),
+            family = family,
+            engine = EngineKind.LLAMA_CPP,
+            summary = "Live Hugging Face GGUF from ${detail.id.substringBefore('/')} · " +
+                variants.joinToString(" / ") { it.label } +
+                if (projectorFile != null) " · optional mmproj" else "",
+            variants = variants,
+            supportsVision = projectorFile != null,
+            defaultContext = if (isMoe) 4096 else 8192,
+            maxContext = 16384,
+            defaultBackend = BackendPreference.AUTO,
+            license = detail.license.ifBlank { "See model card" },
+            sourceUrl = "https://huggingface.co/${detail.id}",
+            tags = buildList {
+                add("GGUF")
+                add("Hugging Face")
+                if (projectorFile != null) add("+mmproj")
+                if (vision) add("Vision")
+                if (isMoe) add("MoE")
+                if (detail.id.substringAfter('/').contains("abliterated", ignoreCase = true)) {
+                    add("Uncensored")
+                }
+            },
+        )
+    }
+
+    private fun deriveFamily(repoName: String): String {
+        val cleaned = repoName
+            .replace(Regex("(?i)^Huihui[-_]"), "")
+            .replace(Regex("(?i)[-_]GGUF$"), "")
+            .replace(Regex("(?i)[-_](abliterated|uncensored)$"), "")
+        return when {
+            Regex("(?i)qwen3\\.5").containsMatchIn(cleaned) -> "Qwen3.5"
+            Regex("(?i)qwen3[-_ ]?coder").containsMatchIn(cleaned) -> "Qwen3 Coder"
+            Regex("(?i)qwen3").containsMatchIn(cleaned) -> "Qwen3"
+            Regex("(?i)qwen2\\.5[-_ ]?coder").containsMatchIn(cleaned) -> "Qwen2.5 Coder"
+            Regex("(?i)qwen2\\.5").containsMatchIn(cleaned) -> "Qwen2.5"
+            Regex("(?i)gemma[-_ ]?4").containsMatchIn(cleaned) -> "Gemma 4"
+            Regex("(?i)gemma[-_ ]?3n").containsMatchIn(cleaned) -> "Gemma 3n"
+            Regex("(?i)gemma[-_ ]?3").containsMatchIn(cleaned) -> "Gemma 3"
+            Regex("(?i)deepseek[-_ ]?r1").containsMatchIn(cleaned) -> "DeepSeek R1"
+            Regex("(?i)llama[-_ ]?3\\.3").containsMatchIn(cleaned) -> "Llama 3.3"
+            Regex("(?i)llama[-_ ]?3\\.2").containsMatchIn(cleaned) -> "Llama 3.2"
+            Regex("(?i)phi[-_ ]?4").containsMatchIn(cleaned) -> "Phi-4"
+            Regex("(?i)devstral").containsMatchIn(cleaned) -> "Devstral"
+            Regex("(?i)mistral").containsMatchIn(cleaned) -> "Mistral"
+            else -> cleaned.replace(Regex("[-_]+"), " ").trim().ifBlank { "GGUF" }.take(40)
+        }
+    }
+
     private fun commonDirectoryPrefix(paths: List<String>): String {
         val dirs = paths.map { path ->
             val slash = path.lastIndexOf('/')
@@ -430,15 +602,15 @@ object HuggingFaceCatalog {
     // ---- Live sync -------------------------------------------------------------------
 
     /**
-     * Fetches both author lists, filters candidates, fetches blob sizes only for candidates and
-     * returns cards sorted by name. Failures in one repository are skipped; list fetch failures
-     * propagate so the UI can report why Refresh failed.
+     * Fetches all trusted author lists (MNN, LiteRT-LM and GGUF), filters candidates, fetches blob
+     * sizes only for candidates and returns cards sorted by name. A single failed author list is
+     * skipped; if every list fails the last error propagates so the UI can report it.
      */
     suspend fun sync(
         fetch: suspend (String) -> String,
         onProgress: (Float) -> Unit = {},
     ): List<LocalModelCatalogEntry> = coroutineScope {
-        val authors = listOf(AUTHOR_MNN, AUTHOR_LITERT)
+        val authors = SYNC_AUTHORS
         val candidates = ArrayList<Pair<String, HfRepoSummary>>()
         var listFailures = 0
         var lastListError: Throwable? = null
@@ -491,12 +663,55 @@ object HuggingFaceCatalog {
         entries
     }
 
+    /**
+     * Direct GGUF search across all Hugging Face authors. Results are filtered to allowed
+     * text/code models, details are fetched for blob sizes, and `.task`/media items are dropped.
+     */
+    suspend fun searchGguf(
+        query: String,
+        fetch: suspend (String) -> String,
+        onProgress: (Float) -> Unit = {},
+    ): List<LocalModelCatalogEntry> = coroutineScope {
+        val cleaned = query.trim()
+        if (cleaned.length < 2) return@coroutineScope emptyList()
+        val summaries = parseList(fetch(searchUrl(cleaned)))
+        val candidates = summaries.filter { isGgufCandidate(it) }
+        if (candidates.isEmpty()) {
+            onProgress(1f)
+            return@coroutineScope emptyList()
+        }
+        val semaphore = Semaphore(FETCH_CONCURRENCY)
+        val completed = AtomicInteger(0)
+        val total = candidates.size
+        val entries = candidates.map { summary ->
+            async(Dispatchers.IO) {
+                semaphore.withPermit {
+                    val author = summary.id.substringBefore('/')
+                    val detail = runCatching {
+                        val parsed = parseDetail(fetch(detailUrl(summary.id)))
+                        if (parsed.id.isBlank()) parsed.copy(id = summary.id) else parsed
+                    }.getOrNull()
+                    val done = completed.incrementAndGet()
+                    onProgress(0.05f + 0.95f * done / total)
+                    if (detail == null) null else entryFor(author, detail)
+                }
+            }
+        }.awaitAll().filterNotNull()
+        entries.distinctBy { it.id }
+            .sortedWith(compareBy<LocalModelCatalogEntry> { it.name.lowercase(Locale.US) }.thenBy { it.id })
+    }
+
+    suspend fun searchGguf(
+        query: String,
+        onProgress: (Float) -> Unit = {},
+    ): List<LocalModelCatalogEntry> = searchGguf(query, { url -> fetchText(url) }, onProgress)
+
     private fun fetchText(url: String): String {
         val connection = (URL(url).openConnection() as HttpURLConnection).apply {
             connectTimeout = 20_000
             readTimeout = 35_000
             instanceFollowRedirects = true
-            setRequestProperty("User-Agent", "ShellForge/2.8.2 local-models")
+            setRequestProperty("User-Agent", "ShellForge/2.9.0 local-models")
             setRequestProperty("Accept", "application/json")
         }
         try {

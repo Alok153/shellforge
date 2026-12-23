@@ -1064,6 +1064,986 @@ object LocalModelsCatalog {
             sourceUrl = "https://huggingface.co/taobao-mnn/Llama-3.2-3B-Instruct-MNN",
             tags = listOf("MNN", "Recommended"),
         ),
+LocalModelCatalogEntry(
+    id = "qwen3.5-4b-gguf",
+    name = "Qwen3.5 4B GGUF + mmproj",
+    family = "Qwen3.5",
+    engine = EngineKind.LLAMA_CPP,
+    summary = "Qwen3.5 hybrid 4B coding model with optional mmproj screenshot vision for llama.cpp.",
+    variants = listOf(
+        LocalModelVariant(
+            id = "q4_k_m",
+            label = "Q4_K_M",
+            files = listOf(
+                CatalogFile("Qwen3.5-4B-Q4_K_M.gguf", "https://huggingface.co/unsloth/Qwen3.5-4B-GGUF/resolve/main/Qwen3.5-4B-Q4_K_M.gguf", 2740937888L),
+            ),
+            mmprojFile = CatalogFile("mmproj-BF16.gguf", "https://huggingface.co/unsloth/Qwen3.5-4B-GGUF/resolve/main/mmproj-BF16.gguf", 675569344L),
+            note = "Recommended · +mmproj optional",
+        ),
+        LocalModelVariant(
+            id = "iq4_xs",
+            label = "IQ4_XS",
+            files = listOf(
+                CatalogFile("Qwen3.5-4B-IQ4_XS.gguf", "https://huggingface.co/unsloth/Qwen3.5-4B-GGUF/resolve/main/Qwen3.5-4B-IQ4_XS.gguf", 2477053088L),
+            ),
+        ),
+        LocalModelVariant(
+            id = "q3_k_m",
+            label = "Q3_K_M",
+            files = listOf(
+                CatalogFile("Qwen3.5-4B-Q3_K_M.gguf", "https://huggingface.co/unsloth/Qwen3.5-4B-GGUF/resolve/main/Qwen3.5-4B-Q3_K_M.gguf", 2293388448L),
+            ),
+            note = "Smaller download",
+        ),
+        LocalModelVariant(
+            id = "q8_0",
+            label = "Q8_0",
+            files = listOf(
+                CatalogFile("Qwen3.5-4B-Q8_0.gguf", "https://huggingface.co/unsloth/Qwen3.5-4B-GGUF/resolve/main/Qwen3.5-4B-Q8_0.gguf", 4482403488L),
+            ),
+            note = "Higher precision",
+        )
+    ),
+    supportsVision = true,
+    defaultContext = 8192,
+    maxContext = 16384,
+    license = "Apache-2.0",
+    sourceUrl = "https://huggingface.co/unsloth/Qwen3.5-4B-GGUF",
+    tags = listOf("Recommended", "+mmproj", "Vision"),
+),
+LocalModelCatalogEntry(
+    id = "qwen3.5-9b-gguf",
+    name = "Qwen3.5 9B GGUF + mmproj",
+    family = "Qwen3.5",
+    engine = EngineKind.LLAMA_CPP,
+    summary = "Larger Qwen3.5 9B coding and reasoning model with optional screenshot vision.",
+    variants = listOf(
+        LocalModelVariant(
+            id = "q4_k_m",
+            label = "Q4_K_M",
+            files = listOf(
+                CatalogFile("Qwen3.5-9B-Q4_K_M.gguf", "https://huggingface.co/unsloth/Qwen3.5-9B-GGUF/resolve/main/Qwen3.5-9B-Q4_K_M.gguf", 5680522464L),
+            ),
+            mmprojFile = CatalogFile("mmproj-BF16.gguf", "https://huggingface.co/unsloth/Qwen3.5-9B-GGUF/resolve/main/mmproj-BF16.gguf", 921705024L),
+            note = "Recommended · +mmproj optional",
+        ),
+        LocalModelVariant(
+            id = "iq4_xs",
+            label = "IQ4_XS",
+            files = listOf(
+                CatalogFile("Qwen3.5-9B-IQ4_XS.gguf", "https://huggingface.co/unsloth/Qwen3.5-9B-GGUF/resolve/main/Qwen3.5-9B-IQ4_XS.gguf", 5168653536L),
+            ),
+        ),
+        LocalModelVariant(
+            id = "q3_k_m",
+            label = "Q3_K_M",
+            files = listOf(
+                CatalogFile("Qwen3.5-9B-Q3_K_M.gguf", "https://huggingface.co/unsloth/Qwen3.5-9B-GGUF/resolve/main/Qwen3.5-9B-Q3_K_M.gguf", 4673643744L),
+            ),
+            note = "Smaller download",
+        ),
+        LocalModelVariant(
+            id = "q8_0",
+            label = "Q8_0",
+            files = listOf(
+                CatalogFile("Qwen3.5-9B-Q8_0.gguf", "https://huggingface.co/unsloth/Qwen3.5-9B-GGUF/resolve/main/Qwen3.5-9B-Q8_0.gguf", 9527502048L),
+            ),
+            note = "Higher precision",
+        )
+    ),
+    supportsVision = true,
+    defaultContext = 8192,
+    maxContext = 16384,
+    license = "Apache-2.0",
+    sourceUrl = "https://huggingface.co/unsloth/Qwen3.5-9B-GGUF",
+    tags = listOf("+mmproj", "Vision", "Flagship"),
+),
+LocalModelCatalogEntry(
+    id = "qwen3.5-9b-abliterated-gguf",
+    name = "Qwen3.5 9B Abliterated GGUF + mmproj",
+    family = "Qwen3.5",
+    engine = EngineKind.LLAMA_CPP,
+    summary = "Community abliterated Qwen3.5 9B for less restricted local coding chats.",
+    variants = listOf(
+        LocalModelVariant(
+            id = "q4_k_m",
+            label = "Q4_K_M",
+            files = listOf(
+                CatalogFile("Huihui-Qwen3.5-9B-abliterated.Q4_K_M.gguf", "https://huggingface.co/mradermacher/Huihui-Qwen3.5-9B-abliterated-GGUF/resolve/main/Huihui-Qwen3.5-9B-abliterated.Q4_K_M.gguf", 5627045248L),
+            ),
+            mmprojFile = CatalogFile("Huihui-Qwen3.5-9B-abliterated.mmproj-f16.gguf", "https://huggingface.co/mradermacher/Huihui-Qwen3.5-9B-abliterated-GGUF/resolve/main/Huihui-Qwen3.5-9B-abliterated.mmproj-f16.gguf", 918166016L),
+            note = "Recommended · +mmproj optional",
+        ),
+        LocalModelVariant(
+            id = "q3_k_m",
+            label = "Q3_K_M",
+            files = listOf(
+                CatalogFile("Huihui-Qwen3.5-9B-abliterated.Q3_K_M.gguf", "https://huggingface.co/mradermacher/Huihui-Qwen3.5-9B-abliterated-GGUF/resolve/main/Huihui-Qwen3.5-9B-abliterated.Q3_K_M.gguf", 4616185216L),
+            ),
+        ),
+        LocalModelVariant(
+            id = "q8_0",
+            label = "Q8_0",
+            files = listOf(
+                CatalogFile("Huihui-Qwen3.5-9B-abliterated.Q8_0.gguf", "https://huggingface.co/mradermacher/Huihui-Qwen3.5-9B-abliterated-GGUF/resolve/main/Huihui-Qwen3.5-9B-abliterated.Q8_0.gguf", 9527502208L),
+            ),
+            note = "Higher precision",
+        )
+    ),
+    supportsVision = true,
+    defaultContext = 8192,
+    maxContext = 16384,
+    license = "Apache-2.0",
+    sourceUrl = "https://huggingface.co/mradermacher/Huihui-Qwen3.5-9B-abliterated-GGUF",
+    tags = listOf("Uncensored", "+mmproj"),
+),
+LocalModelCatalogEntry(
+    id = "qwen3-4b-gguf",
+    name = "Qwen3 4B GGUF",
+    family = "Qwen3",
+    engine = EngineKind.LLAMA_CPP,
+    summary = "Qwen3 4B coding and reasoning model in GGUF format.",
+    variants = listOf(
+        LocalModelVariant(
+            id = "q4_k_m",
+            label = "Q4_K_M",
+            files = listOf(
+                CatalogFile("Qwen3-4B-Q4_K_M.gguf", "https://huggingface.co/unsloth/Qwen3-4B-GGUF/resolve/main/Qwen3-4B-Q4_K_M.gguf", 2497281312L),
+            ),
+        ),
+        LocalModelVariant(
+            id = "iq4_xs",
+            label = "IQ4_XS",
+            files = listOf(
+                CatalogFile("Qwen3-4B-IQ4_XS.gguf", "https://huggingface.co/unsloth/Qwen3-4B-GGUF/resolve/main/Qwen3-4B-IQ4_XS.gguf", 2270752032L),
+            ),
+        ),
+        LocalModelVariant(
+            id = "q3_k_m",
+            label = "Q3_K_M",
+            files = listOf(
+                CatalogFile("Qwen3-4B-Q3_K_M.gguf", "https://huggingface.co/unsloth/Qwen3-4B-GGUF/resolve/main/Qwen3-4B-Q3_K_M.gguf", 2075618592L),
+            ),
+        ),
+        LocalModelVariant(
+            id = "q8_0",
+            label = "Q8_0",
+            files = listOf(
+                CatalogFile("Qwen3-4B-Q8_0.gguf", "https://huggingface.co/unsloth/Qwen3-4B-GGUF/resolve/main/Qwen3-4B-Q8_0.gguf", 4280405792L),
+            ),
+        )
+    ),
+    defaultContext = 8192,
+    maxContext = 16384,
+    license = "Apache-2.0",
+    sourceUrl = "https://huggingface.co/unsloth/Qwen3-4B-GGUF",
+    tags = listOf("Recommended"),
+),
+LocalModelCatalogEntry(
+    id = "qwen3-8b-gguf",
+    name = "Qwen3 8B GGUF",
+    family = "Qwen3",
+    engine = EngineKind.LLAMA_CPP,
+    summary = "Qwen3 8B coding and reasoning model in GGUF format.",
+    variants = listOf(
+        LocalModelVariant(
+            id = "q4_k_m",
+            label = "Q4_K_M",
+            files = listOf(
+                CatalogFile("Qwen3-8B-Q4_K_M.gguf", "https://huggingface.co/unsloth/Qwen3-8B-GGUF/resolve/main/Qwen3-8B-Q4_K_M.gguf", 5027784512L),
+            ),
+        ),
+        LocalModelVariant(
+            id = "iq4_xs",
+            label = "IQ4_XS",
+            files = listOf(
+                CatalogFile("Qwen3-8B-IQ4_XS.gguf", "https://huggingface.co/unsloth/Qwen3-8B-GGUF/resolve/main/Qwen3-8B-IQ4_XS.gguf", 4581287744L),
+            ),
+        ),
+        LocalModelVariant(
+            id = "q3_k_m",
+            label = "Q3_K_M",
+            files = listOf(
+                CatalogFile("Qwen3-8B-Q3_K_M.gguf", "https://huggingface.co/unsloth/Qwen3-8B-GGUF/resolve/main/Qwen3-8B-Q3_K_M.gguf", 4124161856L),
+            ),
+        ),
+        LocalModelVariant(
+            id = "q8_0",
+            label = "Q8_0",
+            files = listOf(
+                CatalogFile("Qwen3-8B-Q8_0.gguf", "https://huggingface.co/unsloth/Qwen3-8B-GGUF/resolve/main/Qwen3-8B-Q8_0.gguf", 8709519168L),
+            ),
+        )
+    ),
+    defaultContext = 8192,
+    maxContext = 16384,
+    license = "Apache-2.0",
+    sourceUrl = "https://huggingface.co/unsloth/Qwen3-8B-GGUF",
+    tags = listOf("Stronger coding"),
+),
+LocalModelCatalogEntry(
+    id = "qwen3-14b-gguf",
+    name = "Qwen3 14B GGUF",
+    family = "Qwen3",
+    engine = EngineKind.LLAMA_CPP,
+    summary = "Qwen3 14B coding and reasoning model for flagship phones.",
+    variants = listOf(
+        LocalModelVariant(
+            id = "q4_k_m",
+            label = "Q4_K_M",
+            files = listOf(
+                CatalogFile("Qwen3-14B-Q4_K_M.gguf", "https://huggingface.co/unsloth/Qwen3-14B-GGUF/resolve/main/Qwen3-14B-Q4_K_M.gguf", 9001753984L),
+            ),
+        ),
+        LocalModelVariant(
+            id = "iq4_xs",
+            label = "IQ4_XS",
+            files = listOf(
+                CatalogFile("Qwen3-14B-IQ4_XS.gguf", "https://huggingface.co/unsloth/Qwen3-14B-GGUF/resolve/main/Qwen3-14B-IQ4_XS.gguf", 8135040384L),
+            ),
+        ),
+        LocalModelVariant(
+            id = "q3_k_m",
+            label = "Q3_K_M",
+            files = listOf(
+                CatalogFile("Qwen3-14B-Q3_K_M.gguf", "https://huggingface.co/unsloth/Qwen3-14B-GGUF/resolve/main/Qwen3-14B-Q3_K_M.gguf", 7321313664L),
+            ),
+        ),
+        LocalModelVariant(
+            id = "q8_0",
+            label = "Q8_0",
+            files = listOf(
+                CatalogFile("Qwen3-14B-Q8_0.gguf", "https://huggingface.co/unsloth/Qwen3-14B-GGUF/resolve/main/Qwen3-14B-Q8_0.gguf", 15698534784L),
+            ),
+        )
+    ),
+    defaultContext = 8192,
+    maxContext = 16384,
+    license = "Apache-2.0",
+    sourceUrl = "https://huggingface.co/unsloth/Qwen3-14B-GGUF",
+    tags = listOf("Flagship"),
+),
+LocalModelCatalogEntry(
+    id = "qwen3-30b-a3b-gguf",
+    name = "Qwen3 30B A3B GGUF (MoE)",
+    family = "Qwen3",
+    engine = EngineKind.LLAMA_CPP,
+    summary = "Sparse 30B-A3B MoE reasoning model with MoE disk streaming on 12 GB+ devices.",
+    variants = listOf(
+        LocalModelVariant(
+            id = "q4_k_m",
+            label = "Q4_K_M",
+            files = listOf(
+                CatalogFile("Qwen3-30B-A3B-Q4_K_M.gguf", "https://huggingface.co/unsloth/Qwen3-30B-A3B-GGUF/resolve/main/Qwen3-30B-A3B-Q4_K_M.gguf", 18556686912L),
+            ),
+            note = "MoE Stream eligible",
+        ),
+        LocalModelVariant(
+            id = "q3_k_m",
+            label = "Q3_K_M",
+            files = listOf(
+                CatalogFile("Qwen3-30B-A3B-Q3_K_M.gguf", "https://huggingface.co/unsloth/Qwen3-30B-A3B-GGUF/resolve/main/Qwen3-30B-A3B-Q3_K_M.gguf", 14711847488L),
+            ),
+            note = "MoE Stream eligible",
+        ),
+        LocalModelVariant(
+            id = "iq4_xs",
+            label = "IQ4_XS",
+            files = listOf(
+                CatalogFile("Qwen3-30B-A3B-IQ4_XS.gguf", "https://huggingface.co/unsloth/Qwen3-30B-A3B-GGUF/resolve/main/Qwen3-30B-A3B-IQ4_XS.gguf", 16378073664L),
+            ),
+            note = "MoE Stream eligible",
+        )
+    ),
+    defaultContext = 4096,
+    maxContext = 16384,
+    license = "Apache-2.0",
+    sourceUrl = "https://huggingface.co/unsloth/Qwen3-30B-A3B-GGUF",
+    tags = listOf("MoE", "MoE Stream"),
+),
+LocalModelCatalogEntry(
+    id = "qwen3-coder-30b-a3b-gguf",
+    name = "Qwen3 Coder 30B A3B GGUF (MoE)",
+    family = "Qwen3 Coder",
+    engine = EngineKind.LLAMA_CPP,
+    summary = "Agentic coding MoE with 3B active parameters; streams routed experts from storage on 12 GB+ phones.",
+    variants = listOf(
+        LocalModelVariant(
+            id = "q4_k_m",
+            label = "Q4_K_M",
+            files = listOf(
+                CatalogFile("Qwen3-Coder-30B-A3B-Instruct-Q4_K_M.gguf", "https://huggingface.co/unsloth/Qwen3-Coder-30B-A3B-Instruct-GGUF/resolve/main/Qwen3-Coder-30B-A3B-Instruct-Q4_K_M.gguf", 18556689568L),
+            ),
+            note = "MoE Stream eligible",
+        ),
+        LocalModelVariant(
+            id = "q3_k_m",
+            label = "Q3_K_M",
+            files = listOf(
+                CatalogFile("Qwen3-Coder-30B-A3B-Instruct-Q3_K_M.gguf", "https://huggingface.co/unsloth/Qwen3-Coder-30B-A3B-Instruct-GGUF/resolve/main/Qwen3-Coder-30B-A3B-Instruct-Q3_K_M.gguf", 14711850144L),
+            ),
+            note = "MoE Stream eligible",
+        ),
+        LocalModelVariant(
+            id = "iq4_xs",
+            label = "IQ4_XS",
+            files = listOf(
+                CatalogFile("Qwen3-Coder-30B-A3B-Instruct-IQ4_XS.gguf", "https://huggingface.co/unsloth/Qwen3-Coder-30B-A3B-Instruct-GGUF/resolve/main/Qwen3-Coder-30B-A3B-Instruct-IQ4_XS.gguf", 16378076320L),
+            ),
+            note = "MoE Stream eligible",
+        )
+    ),
+    defaultContext = 4096,
+    maxContext = 16384,
+    license = "Apache-2.0",
+    sourceUrl = "https://huggingface.co/unsloth/Qwen3-Coder-30B-A3B-Instruct-GGUF",
+    tags = listOf("MoE", "Coder", "MoE Stream"),
+),
+LocalModelCatalogEntry(
+    id = "qwen3-30b-a3b-abliterated-gguf",
+    name = "Qwen3 30B A3B Abliterated GGUF (MoE)",
+    family = "Qwen3",
+    engine = EngineKind.LLAMA_CPP,
+    summary = "Community abliterated sparse MoE reasoning model with MoE disk streaming.",
+    variants = listOf(
+        LocalModelVariant(
+            id = "q4_k_m",
+            label = "Q4_K_M",
+            files = listOf(
+                CatalogFile("Qwen3-30B-A3B-abliterated.Q4_K_M.gguf", "https://huggingface.co/mradermacher/Qwen3-30B-A3B-abliterated-GGUF/resolve/main/Qwen3-30B-A3B-abliterated.Q4_K_M.gguf", 18556686304L),
+            ),
+            note = "MoE Stream eligible",
+        ),
+        LocalModelVariant(
+            id = "q3_k_m",
+            label = "Q3_K_M",
+            files = listOf(
+                CatalogFile("Qwen3-30B-A3B-abliterated.Q3_K_M.gguf", "https://huggingface.co/mradermacher/Qwen3-30B-A3B-abliterated-GGUF/resolve/main/Qwen3-30B-A3B-abliterated.Q3_K_M.gguf", 14711846880L),
+            ),
+            note = "MoE Stream eligible",
+        )
+    ),
+    defaultContext = 4096,
+    maxContext = 16384,
+    license = "Apache-2.0",
+    sourceUrl = "https://huggingface.co/mradermacher/Qwen3-30B-A3B-abliterated-GGUF",
+    tags = listOf("Uncensored", "MoE"),
+),
+LocalModelCatalogEntry(
+    id = "qwen3-coder-30b-a3b-abliterated-gguf",
+    name = "Qwen3 Coder 30B A3B Abliterated GGUF (MoE)",
+    family = "Qwen3 Coder",
+    engine = EngineKind.LLAMA_CPP,
+    summary = "Uncensored agentic coding MoE with sparse expert disk streaming.",
+    variants = listOf(
+        LocalModelVariant(
+            id = "q4_k_m",
+            label = "Q4_K_M",
+            files = listOf(
+                CatalogFile("Huihui-Qwen3-Coder-30B-A3B-Instruct-abliterated.Q4_K_M.gguf", "https://huggingface.co/mradermacher/Huihui-Qwen3-Coder-30B-A3B-Instruct-abliterated-GGUF/resolve/main/Huihui-Qwen3-Coder-30B-A3B-Instruct-abliterated.Q4_K_M.gguf", 18556689600L),
+            ),
+            note = "MoE Stream eligible",
+        ),
+        LocalModelVariant(
+            id = "q3_k_m",
+            label = "Q3_K_M",
+            files = listOf(
+                CatalogFile("Huihui-Qwen3-Coder-30B-A3B-Instruct-abliterated.Q3_K_M.gguf", "https://huggingface.co/mradermacher/Huihui-Qwen3-Coder-30B-A3B-Instruct-abliterated-GGUF/resolve/main/Huihui-Qwen3-Coder-30B-A3B-Instruct-abliterated.Q3_K_M.gguf", 14711850176L),
+            ),
+            note = "MoE Stream eligible",
+        )
+    ),
+    defaultContext = 4096,
+    maxContext = 16384,
+    license = "Apache-2.0",
+    sourceUrl = "https://huggingface.co/mradermacher/Huihui-Qwen3-Coder-30B-A3B-Instruct-abliterated-GGUF",
+    tags = listOf("Uncensored", "MoE"),
+),
+LocalModelCatalogEntry(
+    id = "gemma-4-e4b-gguf",
+    name = "Gemma 4 E4B GGUF + mmproj",
+    family = "Gemma 4",
+    engine = EngineKind.LLAMA_CPP,
+    summary = "Gemma 4 E4B GGUF build for llama.cpp; the optional +mmproj downloads the vision projector.",
+    variants = listOf(
+        LocalModelVariant(
+            id = "q4_k_m",
+            label = "Q4_K_M",
+            files = listOf(
+                CatalogFile("gemma-4-E4B-it-Q4_K_M.gguf", "https://huggingface.co/unsloth/gemma-4-E4B-it-GGUF/resolve/main/gemma-4-E4B-it-Q4_K_M.gguf", 4977171584L),
+            ),
+            mmprojFile = CatalogFile("mmproj-F16.gguf", "https://huggingface.co/unsloth/gemma-4-E4B-it-GGUF/resolve/main/mmproj-F16.gguf", 990372672L),
+            note = "Recommended · +mmproj optional",
+        ),
+        LocalModelVariant(
+            id = "iq4_xs",
+            label = "IQ4_XS",
+            files = listOf(
+                CatalogFile("gemma-4-E4B-it-IQ4_XS.gguf", "https://huggingface.co/unsloth/gemma-4-E4B-it-GGUF/resolve/main/gemma-4-E4B-it-IQ4_XS.gguf", 4715416704L),
+            ),
+        ),
+        LocalModelVariant(
+            id = "q3_k_m",
+            label = "Q3_K_M",
+            files = listOf(
+                CatalogFile("gemma-4-E4B-it-Q3_K_M.gguf", "https://huggingface.co/unsloth/gemma-4-E4B-it-GGUF/resolve/main/gemma-4-E4B-it-Q3_K_M.gguf", 4058137728L),
+            ),
+            note = "Smaller download",
+        ),
+        LocalModelVariant(
+            id = "q8_0",
+            label = "Q8_0",
+            files = listOf(
+                CatalogFile("gemma-4-E4B-it-Q8_0.gguf", "https://huggingface.co/unsloth/gemma-4-E4B-it-GGUF/resolve/main/gemma-4-E4B-it-Q8_0.gguf", 8192953472L),
+            ),
+            note = "Higher precision",
+        )
+    ),
+    supportsVision = true,
+    defaultContext = 8192,
+    maxContext = 16384,
+    license = "Gemma Terms of Use",
+    sourceUrl = "https://huggingface.co/unsloth/gemma-4-E4B-it-GGUF",
+    tags = listOf("+mmproj", "Vision", "Flagship"),
+),
+LocalModelCatalogEntry(
+    id = "gemma-4-e2b-abliterated-gguf",
+    name = "Gemma 4 E2B Abliterated GGUF",
+    family = "Gemma 4",
+    engine = EngineKind.LLAMA_CPP,
+    summary = "Community abliterated Gemma 4 E2B GGUF for creative local coding chats.",
+    variants = listOf(
+        LocalModelVariant(
+            id = "q4_k_m",
+            label = "Q4_K_M",
+            files = listOf(
+                CatalogFile("gemma-4-E2B-it-abliterated.Q4_K_M.gguf", "https://huggingface.co/mradermacher/gemma-4-E2B-it-abliterated-GGUF/resolve/main/gemma-4-E2B-it-abliterated.Q4_K_M.gguf", 3427874208L),
+            ),
+        ),
+        LocalModelVariant(
+            id = "q3_k_m",
+            label = "Q3_K_M",
+            files = listOf(
+                CatalogFile("gemma-4-E2B-it-abliterated.Q3_K_M.gguf", "https://huggingface.co/mradermacher/gemma-4-E2B-it-abliterated-GGUF/resolve/main/gemma-4-E2B-it-abliterated.Q3_K_M.gguf", 3201344928L),
+            ),
+        ),
+        LocalModelVariant(
+            id = "q8_0",
+            label = "Q8_0",
+            files = listOf(
+                CatalogFile("gemma-4-E2B-it-abliterated.Q8_0.gguf", "https://huggingface.co/mradermacher/gemma-4-E2B-it-abliterated-GGUF/resolve/main/gemma-4-E2B-it-abliterated.Q8_0.gguf", 4967490976L),
+            ),
+        )
+    ),
+    defaultContext = 8192,
+    maxContext = 16384,
+    license = "Gemma Terms of Use",
+    sourceUrl = "https://huggingface.co/mradermacher/gemma-4-E2B-it-abliterated-GGUF",
+    tags = listOf("Uncensored"),
+),
+LocalModelCatalogEntry(
+    id = "gemma-3-1b-gguf",
+    name = "Gemma 3 1B GGUF",
+    family = "Gemma 3",
+    engine = EngineKind.LLAMA_CPP,
+    summary = "Compact Gemma 3 1B GGUF for low-RAM phones.",
+    variants = listOf(
+        LocalModelVariant(
+            id = "q4_k_m",
+            label = "Q4_K_M",
+            files = listOf(
+                CatalogFile("gemma-3-1b-it-Q4_K_M.gguf", "https://huggingface.co/unsloth/gemma-3-1b-it-GGUF/resolve/main/gemma-3-1b-it-Q4_K_M.gguf", 806058272L),
+            ),
+        ),
+        LocalModelVariant(
+            id = "q3_k_m",
+            label = "Q3_K_M",
+            files = listOf(
+                CatalogFile("gemma-3-1b-it-Q3_K_M.gguf", "https://huggingface.co/unsloth/gemma-3-1b-it-GGUF/resolve/main/gemma-3-1b-it-Q3_K_M.gguf", 722416160L),
+            ),
+        ),
+        LocalModelVariant(
+            id = "q8_0",
+            label = "Q8_0",
+            files = listOf(
+                CatalogFile("gemma-3-1b-it-Q8_0.gguf", "https://huggingface.co/unsloth/gemma-3-1b-it-GGUF/resolve/main/gemma-3-1b-it-Q8_0.gguf", 1069306400L),
+            ),
+        )
+    ),
+    defaultContext = 8192,
+    maxContext = 16384,
+    license = "Gemma Terms of Use",
+    sourceUrl = "https://huggingface.co/unsloth/gemma-3-1b-it-GGUF",
+    tags = listOf("Fast", "Low RAM"),
+),
+LocalModelCatalogEntry(
+    id = "gemma-3-4b-gguf",
+    name = "Gemma 3 4B GGUF + mmproj",
+    family = "Gemma 3",
+    engine = EngineKind.LLAMA_CPP,
+    summary = "Gemma 3 4B GGUF with optional mmproj screenshot vision for llama.cpp.",
+    variants = listOf(
+        LocalModelVariant(
+            id = "q4_k_m",
+            label = "Q4_K_M",
+            files = listOf(
+                CatalogFile("gemma-3-4b-it-Q4_K_M.gguf", "https://huggingface.co/unsloth/gemma-3-4b-it-GGUF/resolve/main/gemma-3-4b-it-Q4_K_M.gguf", 2489894016L),
+            ),
+            mmprojFile = CatalogFile("mmproj-F16.gguf", "https://huggingface.co/unsloth/gemma-3-4b-it-GGUF/resolve/main/mmproj-F16.gguf", 851251328L),
+            note = "Recommended · +mmproj optional",
+        ),
+        LocalModelVariant(
+            id = "iq4_xs",
+            label = "IQ4_XS",
+            files = listOf(
+                CatalogFile("gemma-3-4b-it-IQ4_XS.gguf", "https://huggingface.co/unsloth/gemma-3-4b-it-GGUF/resolve/main/gemma-3-4b-it-IQ4_XS.gguf", 2263241856L),
+            ),
+        ),
+        LocalModelVariant(
+            id = "q3_k_m",
+            label = "Q3_K_M",
+            files = listOf(
+                CatalogFile("gemma-3-4b-it-Q3_K_M.gguf", "https://huggingface.co/unsloth/gemma-3-4b-it-GGUF/resolve/main/gemma-3-4b-it-Q3_K_M.gguf", 2098459776L),
+            ),
+            note = "Smaller download",
+        ),
+        LocalModelVariant(
+            id = "q8_0",
+            label = "Q8_0",
+            files = listOf(
+                CatalogFile("gemma-3-4b-it-Q8_0.gguf", "https://huggingface.co/unsloth/gemma-3-4b-it-GGUF/resolve/main/gemma-3-4b-it-Q8_0.gguf", 4130402176L),
+            ),
+            note = "Higher precision",
+        )
+    ),
+    supportsVision = true,
+    defaultContext = 8192,
+    maxContext = 16384,
+    license = "Gemma Terms of Use",
+    sourceUrl = "https://huggingface.co/unsloth/gemma-3-4b-it-GGUF",
+    tags = listOf("+mmproj", "Vision"),
+),
+LocalModelCatalogEntry(
+    id = "gemma-3-12b-gguf",
+    name = "Gemma 3 12B GGUF + mmproj",
+    family = "Gemma 3",
+    engine = EngineKind.LLAMA_CPP,
+    summary = "Gemma 3 12B GGUF with optional mmproj screenshot vision for flagship phones.",
+    variants = listOf(
+        LocalModelVariant(
+            id = "q4_k_m",
+            label = "Q4_K_M",
+            files = listOf(
+                CatalogFile("gemma-3-12b-it-Q4_K_M.gguf", "https://huggingface.co/unsloth/gemma-3-12b-it-GGUF/resolve/main/gemma-3-12b-it-Q4_K_M.gguf", 7300778336L),
+            ),
+            mmprojFile = CatalogFile("mmproj-F16.gguf", "https://huggingface.co/unsloth/gemma-3-12b-it-GGUF/resolve/main/mmproj-F16.gguf", 854200448L),
+            note = "Recommended · +mmproj optional",
+        ),
+        LocalModelVariant(
+            id = "q3_k_m",
+            label = "Q3_K_M",
+            files = listOf(
+                CatalogFile("gemma-3-12b-it-Q3_K_M.gguf", "https://huggingface.co/unsloth/gemma-3-12b-it-GGUF/resolve/main/gemma-3-12b-it-Q3_K_M.gguf", 6008818016L),
+            ),
+            note = "Smaller download",
+        ),
+        LocalModelVariant(
+            id = "q8_0",
+            label = "Q8_0",
+            files = listOf(
+                CatalogFile("gemma-3-12b-it-Q8_0.gguf", "https://huggingface.co/unsloth/gemma-3-12b-it-GGUF/resolve/main/gemma-3-12b-it-Q8_0.gguf", 12510212576L),
+            ),
+            note = "Higher precision",
+        )
+    ),
+    supportsVision = true,
+    defaultContext = 8192,
+    maxContext = 16384,
+    license = "Gemma Terms of Use",
+    sourceUrl = "https://huggingface.co/unsloth/gemma-3-12b-it-GGUF",
+    tags = listOf("+mmproj", "Vision", "Flagship"),
+),
+LocalModelCatalogEntry(
+    id = "deepseek-r1-1.5b-gguf",
+    name = "DeepSeek-R1-Distill-Qwen 1.5B GGUF",
+    family = "DeepSeek R1",
+    engine = EngineKind.LLAMA_CPP,
+    summary = "DeepSeek-R1 distilled Qwen 1.5B reasoning model in GGUF format.",
+    variants = listOf(
+        LocalModelVariant(
+            id = "q4_k_m",
+            label = "Q4_K_M",
+            files = listOf(
+                CatalogFile("DeepSeek-R1-Distill-Qwen-1.5B-Q4_K_M.gguf", "https://huggingface.co/unsloth/DeepSeek-R1-Distill-Qwen-1.5B-GGUF/resolve/main/DeepSeek-R1-Distill-Qwen-1.5B-Q4_K_M.gguf", 1117321312L),
+            ),
+        ),
+        LocalModelVariant(
+            id = "q3_k_m",
+            label = "Q3_K_M",
+            files = listOf(
+                CatalogFile("DeepSeek-R1-Distill-Qwen-1.5B-Q3_K_M.gguf", "https://huggingface.co/unsloth/DeepSeek-R1-Distill-Qwen-1.5B-GGUF/resolve/main/DeepSeek-R1-Distill-Qwen-1.5B-Q3_K_M.gguf", 924456544L),
+            ),
+        ),
+        LocalModelVariant(
+            id = "q8_0",
+            label = "Q8_0",
+            files = listOf(
+                CatalogFile("DeepSeek-R1-Distill-Qwen-1.5B-Q8_0.gguf", "https://huggingface.co/unsloth/DeepSeek-R1-Distill-Qwen-1.5B-GGUF/resolve/main/DeepSeek-R1-Distill-Qwen-1.5B-Q8_0.gguf", 1894532416L),
+            ),
+        )
+    ),
+    defaultContext = 8192,
+    maxContext = 16384,
+    license = "MIT",
+    sourceUrl = "https://huggingface.co/unsloth/DeepSeek-R1-Distill-Qwen-1.5B-GGUF",
+    tags = listOf("Reasoning"),
+),
+LocalModelCatalogEntry(
+    id = "deepseek-r1-7b-gguf",
+    name = "DeepSeek-R1-Distill-Qwen 7B GGUF",
+    family = "DeepSeek R1",
+    engine = EngineKind.LLAMA_CPP,
+    summary = "DeepSeek-R1 distilled Qwen 7B reasoning model in GGUF format.",
+    variants = listOf(
+        LocalModelVariant(
+            id = "q4_k_m",
+            label = "Q4_K_M",
+            files = listOf(
+                CatalogFile("DeepSeek-R1-Distill-Qwen-7B-Q4_K_M.gguf", "https://huggingface.co/unsloth/DeepSeek-R1-Distill-Qwen-7B-GGUF/resolve/main/DeepSeek-R1-Distill-Qwen-7B-Q4_K_M.gguf", 4683073248L),
+            ),
+        ),
+        LocalModelVariant(
+            id = "q3_k_m",
+            label = "Q3_K_M",
+            files = listOf(
+                CatalogFile("DeepSeek-R1-Distill-Qwen-7B-Q3_K_M.gguf", "https://huggingface.co/unsloth/DeepSeek-R1-Distill-Qwen-7B-GGUF/resolve/main/DeepSeek-R1-Distill-Qwen-7B-Q3_K_M.gguf", 3808390880L),
+            ),
+        ),
+        LocalModelVariant(
+            id = "q8_0",
+            label = "Q8_0",
+            files = listOf(
+                CatalogFile("DeepSeek-R1-Distill-Qwen-7B-Q8_0.gguf", "https://huggingface.co/unsloth/DeepSeek-R1-Distill-Qwen-7B-GGUF/resolve/main/DeepSeek-R1-Distill-Qwen-7B-Q8_0.gguf", 8098524896L),
+            ),
+        )
+    ),
+    defaultContext = 8192,
+    maxContext = 16384,
+    license = "MIT",
+    sourceUrl = "https://huggingface.co/unsloth/DeepSeek-R1-Distill-Qwen-7B-GGUF",
+    tags = listOf("Reasoning"),
+),
+LocalModelCatalogEntry(
+    id = "deepseek-r1-8b-gguf",
+    name = "DeepSeek-R1-Distill-Llama 8B GGUF",
+    family = "DeepSeek R1",
+    engine = EngineKind.LLAMA_CPP,
+    summary = "DeepSeek-R1 distilled Llama 8B reasoning model in GGUF format.",
+    variants = listOf(
+        LocalModelVariant(
+            id = "q4_k_m",
+            label = "Q4_K_M",
+            files = listOf(
+                CatalogFile("DeepSeek-R1-Distill-Llama-8B-Q4_K_M.gguf", "https://huggingface.co/unsloth/DeepSeek-R1-Distill-Llama-8B-GGUF/resolve/main/DeepSeek-R1-Distill-Llama-8B-Q4_K_M.gguf", 4920737216L),
+            ),
+        ),
+        LocalModelVariant(
+            id = "q3_k_m",
+            label = "Q3_K_M",
+            files = listOf(
+                CatalogFile("DeepSeek-R1-Distill-Llama-8B-Q3_K_M.gguf", "https://huggingface.co/unsloth/DeepSeek-R1-Distill-Llama-8B-GGUF/resolve/main/DeepSeek-R1-Distill-Llama-8B-Q3_K_M.gguf", 4018920896L),
+            ),
+        ),
+        LocalModelVariant(
+            id = "iq4_xs",
+            label = "IQ4_XS",
+            files = listOf(
+                CatalogFile("DeepSeek-R1-Distill-Llama-8B-IQ4_XS.gguf", "https://huggingface.co/unsloth/DeepSeek-R1-Distill-Llama-8B-GGUF/resolve/main/DeepSeek-R1-Distill-Llama-8B-IQ4_XS.gguf", 4464082368L),
+            ),
+        ),
+        LocalModelVariant(
+            id = "q8_0",
+            label = "Q8_0",
+            files = listOf(
+                CatalogFile("DeepSeek-R1-Distill-Llama-8B-Q8_0.gguf", "https://huggingface.co/unsloth/DeepSeek-R1-Distill-Llama-8B-GGUF/resolve/main/DeepSeek-R1-Distill-Llama-8B-Q8_0.gguf", 8540773088L),
+            ),
+        )
+    ),
+    defaultContext = 8192,
+    maxContext = 16384,
+    license = "MIT",
+    sourceUrl = "https://huggingface.co/unsloth/DeepSeek-R1-Distill-Llama-8B-GGUF",
+    tags = listOf("Reasoning"),
+),
+LocalModelCatalogEntry(
+    id = "llama-3.2-1b-gguf",
+    name = "Llama 3.2 1B Instruct GGUF",
+    family = "Llama 3.2",
+    engine = EngineKind.LLAMA_CPP,
+    summary = "Llama 3.2 1B Instruct GGUF for low-RAM local coding chats.",
+    variants = listOf(
+        LocalModelVariant(
+            id = "q4_k_m",
+            label = "Q4_K_M",
+            files = listOf(
+                CatalogFile("Llama-3.2-1B-Instruct-Q4_K_M.gguf", "https://huggingface.co/unsloth/Llama-3.2-1B-Instruct-GGUF/resolve/main/Llama-3.2-1B-Instruct-Q4_K_M.gguf", 807694368L),
+            ),
+        ),
+        LocalModelVariant(
+            id = "q3_k_m",
+            label = "Q3_K_M",
+            files = listOf(
+                CatalogFile("Llama-3.2-1B-Instruct-Q3_K_M.gguf", "https://huggingface.co/unsloth/Llama-3.2-1B-Instruct-GGUF/resolve/main/Llama-3.2-1B-Instruct-Q3_K_M.gguf", 690843680L),
+            ),
+        ),
+        LocalModelVariant(
+            id = "q8_0",
+            label = "Q8_0",
+            files = listOf(
+                CatalogFile("Llama-3.2-1B-Instruct-Q8_0.gguf", "https://huggingface.co/unsloth/Llama-3.2-1B-Instruct-GGUF/resolve/main/Llama-3.2-1B-Instruct-Q8_0.gguf", 1321082528L),
+            ),
+        )
+    ),
+    defaultContext = 8192,
+    maxContext = 16384,
+    license = "Llama 3.2 Community License",
+    sourceUrl = "https://huggingface.co/unsloth/Llama-3.2-1B-Instruct-GGUF",
+    tags = listOf("Fast"),
+),
+LocalModelCatalogEntry(
+    id = "llama-3.2-3b-gguf",
+    name = "Llama 3.2 3B Instruct GGUF",
+    family = "Llama 3.2",
+    engine = EngineKind.LLAMA_CPP,
+    summary = "Llama 3.2 3B Instruct GGUF for mid-range phones.",
+    variants = listOf(
+        LocalModelVariant(
+            id = "q4_k_m",
+            label = "Q4_K_M",
+            files = listOf(
+                CatalogFile("Llama-3.2-3B-Instruct-Q4_K_M.gguf", "https://huggingface.co/unsloth/Llama-3.2-3B-Instruct-GGUF/resolve/main/Llama-3.2-3B-Instruct-Q4_K_M.gguf", 2019377600L),
+            ),
+        ),
+        LocalModelVariant(
+            id = "q3_k_m",
+            label = "Q3_K_M",
+            files = listOf(
+                CatalogFile("Llama-3.2-3B-Instruct-Q3_K_M.gguf", "https://huggingface.co/unsloth/Llama-3.2-3B-Instruct-GGUF/resolve/main/Llama-3.2-3B-Instruct-Q3_K_M.gguf", 1687159232L),
+            ),
+        ),
+        LocalModelVariant(
+            id = "iq4_xs",
+            label = "IQ4_XS",
+            files = listOf(
+                CatalogFile("Llama-3.2-3B-Instruct-IQ4_XS.gguf", "https://huggingface.co/unsloth/Llama-3.2-3B-Instruct-GGUF/resolve/main/Llama-3.2-3B-Instruct-IQ4_XS.gguf", 1829110208L),
+            ),
+        ),
+        LocalModelVariant(
+            id = "q8_0",
+            label = "Q8_0",
+            files = listOf(
+                CatalogFile("Llama-3.2-3B-Instruct-Q8_0.gguf", "https://huggingface.co/unsloth/Llama-3.2-3B-Instruct-GGUF/resolve/main/Llama-3.2-3B-Instruct-Q8_0.gguf", 3421898816L),
+            ),
+        )
+    ),
+    defaultContext = 8192,
+    maxContext = 16384,
+    license = "Llama 3.2 Community License",
+    sourceUrl = "https://huggingface.co/unsloth/Llama-3.2-3B-Instruct-GGUF",
+    tags = listOf("Recommended"),
+),
+LocalModelCatalogEntry(
+    id = "llama-3.3-70b-gguf",
+    name = "Llama 3.3 70B Instruct GGUF",
+    family = "Llama 3.3",
+    engine = EngineKind.LLAMA_CPP,
+    summary = "Llama 3.3 70B Instruct large model for high-memory devices with fast storage.",
+    variants = listOf(
+        LocalModelVariant(
+            id = "q4_k_m",
+            label = "Q4_K_M",
+            files = listOf(
+                CatalogFile("Llama-3.3-70B-Instruct-Q4_K_M.gguf", "https://huggingface.co/unsloth/Llama-3.3-70B-Instruct-GGUF/resolve/main/Llama-3.3-70B-Instruct-Q4_K_M.gguf", 42520398432L),
+            ),
+        ),
+        LocalModelVariant(
+            id = "q3_k_m",
+            label = "Q3_K_M",
+            files = listOf(
+                CatalogFile("Llama-3.3-70B-Instruct-Q3_K_M.gguf", "https://huggingface.co/unsloth/Llama-3.3-70B-Instruct-GGUF/resolve/main/Llama-3.3-70B-Instruct-Q3_K_M.gguf", 34267499104L),
+            ),
+        )
+    ),
+    defaultContext = 4096,
+    maxContext = 16384,
+    license = "Llama 3.3 Community License",
+    sourceUrl = "https://huggingface.co/unsloth/Llama-3.3-70B-Instruct-GGUF",
+    tags = listOf("Flagship"),
+),
+LocalModelCatalogEntry(
+    id = "phi-4-14b-gguf",
+    name = "Phi-4 14B GGUF",
+    family = "Phi-4",
+    engine = EngineKind.LLAMA_CPP,
+    summary = "Phi-4 14B reasoning and coding model in GGUF format.",
+    variants = listOf(
+        LocalModelVariant(
+            id = "q4_k_m",
+            label = "Q4_K_M",
+            files = listOf(
+                CatalogFile("phi-4-Q4_K_M.gguf", "https://huggingface.co/bartowski/phi-4-GGUF/resolve/main/phi-4-Q4_K_M.gguf", 9053114816L),
+            ),
+        ),
+        LocalModelVariant(
+            id = "iq4_xs",
+            label = "IQ4_XS",
+            files = listOf(
+                CatalogFile("phi-4-IQ4_XS.gguf", "https://huggingface.co/bartowski/phi-4-GGUF/resolve/main/phi-4-IQ4_XS.gguf", 7941378496L),
+            ),
+        ),
+        LocalModelVariant(
+            id = "q3_k_m",
+            label = "Q3_K_M",
+            files = listOf(
+                CatalogFile("phi-4-Q3_K_M.gguf", "https://huggingface.co/bartowski/phi-4-GGUF/resolve/main/phi-4-Q3_K_M.gguf", 7363269056L),
+            ),
+        ),
+        LocalModelVariant(
+            id = "q8_0",
+            label = "Q8_0",
+            files = listOf(
+                CatalogFile("phi-4-Q8_0.gguf", "https://huggingface.co/bartowski/phi-4-GGUF/resolve/main/phi-4-Q8_0.gguf", 15580500416L),
+            ),
+        )
+    ),
+    defaultContext = 8192,
+    maxContext = 16384,
+    license = "MIT",
+    sourceUrl = "https://huggingface.co/bartowski/phi-4-GGUF",
+    tags = listOf("Stronger coding"),
+),
+LocalModelCatalogEntry(
+    id = "phi-4-mini-gguf",
+    name = "Phi-4-mini 3.8B GGUF",
+    family = "Phi-4",
+    engine = EngineKind.LLAMA_CPP,
+    summary = "Phi-4-mini instruct GGUF balancing reasoning and speed.",
+    variants = listOf(
+        LocalModelVariant(
+            id = "q4_k_m",
+            label = "Q4_K_M",
+            files = listOf(
+                CatalogFile("Phi-4-mini-instruct-Q4_K_M.gguf", "https://huggingface.co/unsloth/Phi-4-mini-instruct-GGUF/resolve/main/Phi-4-mini-instruct-Q4_K_M.gguf", 2491874272L),
+            ),
+        ),
+        LocalModelVariant(
+            id = "q3_k_m",
+            label = "Q3_K_M",
+            files = listOf(
+                CatalogFile("Phi-4-mini-instruct-Q3_K_M.gguf", "https://huggingface.co/unsloth/Phi-4-mini-instruct-GGUF/resolve/main/Phi-4-mini-instruct-Q3_K_M.gguf", 2117532640L),
+            ),
+        ),
+        LocalModelVariant(
+            id = "q8_0",
+            label = "Q8_0",
+            files = listOf(
+                CatalogFile("Phi-4-mini-instruct.Q8_0.gguf", "https://huggingface.co/unsloth/Phi-4-mini-instruct-GGUF/resolve/main/Phi-4-mini-instruct.Q8_0.gguf", 4084611040L),
+            ),
+        )
+    ),
+    defaultContext = 8192,
+    maxContext = 16384,
+    license = "MIT",
+    sourceUrl = "https://huggingface.co/unsloth/Phi-4-mini-instruct-GGUF",
+    tags = listOf("Recommended"),
+),
+LocalModelCatalogEntry(
+    id = "mistral-7b-instruct-gguf",
+    name = "Mistral 7B Instruct v0.3 GGUF",
+    family = "Mistral",
+    engine = EngineKind.LLAMA_CPP,
+    summary = "Mistral 7B Instruct v0.3 general coding and writing model in GGUF format.",
+    variants = listOf(
+        LocalModelVariant(
+            id = "q4_k_m",
+            label = "Q4_K_M",
+            files = listOf(
+                CatalogFile("Mistral-7B-Instruct-v0.3-Q4_K_M.gguf", "https://huggingface.co/bartowski/Mistral-7B-Instruct-v0.3-GGUF/resolve/main/Mistral-7B-Instruct-v0.3-Q4_K_M.gguf", 4372812000L),
+            ),
+        ),
+        LocalModelVariant(
+            id = "iq4_xs",
+            label = "IQ4_XS",
+            files = listOf(
+                CatalogFile("Mistral-7B-Instruct-v0.3-IQ4_XS.gguf", "https://huggingface.co/bartowski/Mistral-7B-Instruct-v0.3-GGUF/resolve/main/Mistral-7B-Instruct-v0.3-IQ4_XS.gguf", 3911962848L),
+            ),
+        ),
+        LocalModelVariant(
+            id = "q3_k_m",
+            label = "Q3_K_M",
+            files = listOf(
+                CatalogFile("Mistral-7B-Instruct-v0.3-Q3_K_M.gguf", "https://huggingface.co/bartowski/Mistral-7B-Instruct-v0.3-GGUF/resolve/main/Mistral-7B-Instruct-v0.3-Q3_K_M.gguf", 3522941152L),
+            ),
+        ),
+        LocalModelVariant(
+            id = "q8_0",
+            label = "Q8_0",
+            files = listOf(
+                CatalogFile("Mistral-7B-Instruct-v0.3-Q8_0.gguf", "https://huggingface.co/bartowski/Mistral-7B-Instruct-v0.3-GGUF/resolve/main/Mistral-7B-Instruct-v0.3-Q8_0.gguf", 7702565088L),
+            ),
+        )
+    ),
+    defaultContext = 8192,
+    maxContext = 16384,
+    license = "Apache-2.0",
+    sourceUrl = "https://huggingface.co/bartowski/Mistral-7B-Instruct-v0.3-GGUF",
+    tags = listOf("Coder"),
+),
+LocalModelCatalogEntry(
+    id = "devstral-small-2505-gguf",
+    name = "Devstral Small 24B GGUF + mmproj",
+    family = "Devstral",
+    engine = EngineKind.LLAMA_CPP,
+    summary = "Mistral Devstral agentic coding model in GGUF format; optional +mmproj projector.",
+    variants = listOf(
+        LocalModelVariant(
+            id = "q4_k_m",
+            label = "Q4_K_M",
+            files = listOf(
+                CatalogFile("Devstral-Small-2505-Q4_K_M.gguf", "https://huggingface.co/unsloth/Devstral-Small-2505-GGUF/resolve/main/Devstral-Small-2505-Q4_K_M.gguf", 14333916224L),
+            ),
+            mmprojFile = CatalogFile("mmproj-F16.gguf", "https://huggingface.co/unsloth/Devstral-Small-2505-GGUF/resolve/main/mmproj-F16.gguf", 878053440L),
+            note = "Agentic coding · +mmproj optional",
+        ),
+        LocalModelVariant(
+            id = "iq4_xs",
+            label = "IQ4_XS",
+            files = listOf(
+                CatalogFile("Devstral-Small-2505-IQ4_XS.gguf", "https://huggingface.co/unsloth/Devstral-Small-2505-GGUF/resolve/main/Devstral-Small-2505-IQ4_XS.gguf", 12779893824L),
+            ),
+        ),
+        LocalModelVariant(
+            id = "q3_k_m",
+            label = "Q3_K_M",
+            files = listOf(
+                CatalogFile("Devstral-Small-2505-Q3_K_M.gguf", "https://huggingface.co/unsloth/Devstral-Small-2505-GGUF/resolve/main/Devstral-Small-2505-Q3_K_M.gguf", 11474089024L),
+            ),
+        ),
+        LocalModelVariant(
+            id = "q8_0",
+            label = "Q8_0",
+            files = listOf(
+                CatalogFile("Devstral-Small-2505-Q8_0.gguf", "https://huggingface.co/unsloth/Devstral-Small-2505-GGUF/resolve/main/Devstral-Small-2505-Q8_0.gguf", 25054786624L),
+            ),
+        )
+    ),
+    supportsVision = true,
+    defaultContext = 8192,
+    maxContext = 16384,
+    license = "Apache-2.0",
+    sourceUrl = "https://huggingface.co/unsloth/Devstral-Small-2505-GGUF",
+    tags = listOf("+mmproj", "Flagship"),
+)
     )
 
     fun byId(id: String): LocalModelCatalogEntry? = models.firstOrNull { it.id == id }

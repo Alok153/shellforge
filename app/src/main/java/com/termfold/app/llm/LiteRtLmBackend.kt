@@ -21,7 +21,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
 /**
- * Google AI Edge LiteRT-LM backend (`com.google.ai.edge.litertlm:litertlm-android`) for Gemma 4
+ * Google AI Edge LiteRT-LM backend (`com.google.ai.edge.litertlm:litertlm-android`) for Gemma
  * `.litertlm` packages. Auto/CPU/GPU/NPU backend selection maps to the library's
  * `Backend.CPU`, `Backend.GPU` and `Backend.NPU` implementations; optional image attachments are
  * forwarded as `InputData.Image` for screenshot debugging with vision-capable models.
@@ -41,10 +41,25 @@ class LiteRtLmBackend(
     private var loaded: LoadConfig? = null
 
     @Volatile
+    private var loadedBackend: BackendPreference = BackendPreference.CPU
+
+    @Volatile
     private var activeSession: com.google.ai.edge.litertlm.Session? = null
 
     @Volatile
     private var tokensPerSec: Double = 0.0
+
+    @Volatile
+    private var prefillTokensPerSec: Double = 0.0
+
+    @Volatile
+    private var decodeTokensPerSec: Double = 0.0
+
+    @Volatile
+    private var backendLabel: String = "CPU"
+
+    @Volatile
+    private var backendNote: String? = null
 
     override suspend fun load(config: LoadConfig) {
         withContext(Dispatchers.IO) {
@@ -92,7 +107,24 @@ class LiteRtLmBackend(
             synchronized(lock) {
                 engineHandle = created
                 loaded = config
+                loadedBackend = spec.backend
                 tokensPerSec = 0.0
+                prefillTokensPerSec = 0.0
+                decodeTokensPerSec = 0.0
+                backendLabel = when (spec.backend) {
+                    BackendPreference.GPU -> "LiteRT GPU"
+                    BackendPreference.NPU -> "LiteRT NPU"
+                    else -> "CPU"
+                }
+                backendNote = when (spec.backend) {
+                    BackendPreference.GPU -> "LiteRT-LM GPU accelerator active"
+                    BackendPreference.NPU -> "LiteRT-LM NPU / accelerator active"
+                    else -> if (config.backend == BackendPreference.AUTO) {
+                        "Auto resolved to LiteRT-LM CPU"
+                    } else {
+                        null
+                    }
+                }
             }
         }
     }
@@ -114,6 +146,10 @@ class LiteRtLmBackend(
                 runCatching { previous.close() }
             }
             tokensPerSec = 0.0
+            prefillTokensPerSec = 0.0
+            decodeTokensPerSec = 0.0
+            backendLabel = "CPU"
+            backendNote = null
         }
     }
 
@@ -153,14 +189,31 @@ class LiteRtLmBackend(
         activeSession = session
 
         val finished = AtomicBoolean(false)
-        val turnStartNs = System.nanoTime()
+        val turnStartNs = AtomicLong(System.nanoTime())
+        val firstTokenNs = AtomicLong(0L)
         val emitted = AtomicLong(0L)
+        val estimatedPromptTokens = (prompt.length / 4).coerceAtLeast(1)
         val callback = object : ResponseCallback {
             override fun onNext(response: String) {
                 if (response.isNotEmpty()) {
+                    val now = System.nanoTime()
                     val count = emitted.incrementAndGet()
-                    val elapsedSec = (System.nanoTime() - turnStartNs) / 1_000_000_000.0
-                    if (elapsedSec > 0.05) tokensPerSec = count / elapsedSec
+                    val first = firstTokenNs.get()
+                    if (first == 0L && firstTokenNs.compareAndSet(0L, now)) {
+                        val prefillSec = (now - turnStartNs.get()) / 1_000_000_000.0
+                        if (prefillSec > 0.01) {
+                            prefillTokensPerSec = estimatedPromptTokens / prefillSec
+                        }
+                    } else {
+                        val decodeSec = (now - firstTokenNs.get()) / 1_000_000_000.0
+                        if (decodeSec > 0.05 && count > 1) {
+                            decodeTokensPerSec = (count - 1) / decodeSec
+                            tokensPerSec = decodeTokensPerSec
+                        } else {
+                            val totalSec = (now - turnStartNs.get()) / 1_000_000_000.0
+                            if (totalSec > 0.05) tokensPerSec = count / totalSec
+                        }
+                    }
                     trySendBlocking(response)
                 }
             }
@@ -178,6 +231,7 @@ class LiteRtLmBackend(
 
         val streamJob = launch(Dispatchers.IO) {
             try {
+                turnStartNs.set(System.nanoTime())
                 session.generateContentStream(inputs, callback)
                 if (!finished.get()) {
                     finished.set(true)
@@ -213,11 +267,12 @@ class LiteRtLmBackend(
             contextMin = LiteRtConfigBuilder.MIN_CONTEXT,
             contextMax = LiteRtConfigBuilder.MAX_CONTEXT,
             note = buildString {
-                append("LiteRT-LM .litertlm · backend ${cfg?.backend?.label ?: "Auto"}")
+                append("LiteRT-LM .litertlm · live backend: $backendLabel")
                 append(
                     if (vision) " · screenshot vision via InputData.Image (+mmproj)"
                     else " · text-only (enable +mmproj for screenshot vision)",
                 )
+                if (!backendNote.isNullOrBlank()) append(" · $backendNote")
             },
         )
     }
@@ -232,7 +287,11 @@ class LiteRtLmBackend(
             kvCacheBytes = kv,
             contextTokens = ctx,
             availableRamMb = PreflightGuard.availableRamMb(),
-            tokensPerSec = tokensPerSec,
+            tokensPerSec = if (decodeTokensPerSec > 0.0) decodeTokensPerSec else tokensPerSec,
+            prefillTokensPerSec = prefillTokensPerSec,
+            decodeTokensPerSec = decodeTokensPerSec,
+            backendLabel = backendLabel,
+            backendNote = backendNote,
         )
     }
 }

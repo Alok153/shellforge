@@ -20,7 +20,30 @@ data class LlamaNativeConfig(
     val kvTypeV: Int,
     val flashAttention: Int,
     val moeTensorPattern: String?,
-)
+    /** True for GPU/Hybrid/Auto: the JNI bridge probes OpenCL at runtime and falls back to CPU. */
+    val openClRequested: Boolean = false,
+    val moeStreaming: Boolean = false,
+    val moeCacheBytes: Long = 0L,
+    val moeCacheCpuShare: Float = 0f,
+    val cacheReuse: Int = LlamaConfigBuilder.DEFAULT_CACHE_REUSE,
+    val cacheRamMib: Int = LlamaConfigBuilder.DEFAULT_CACHE_RAM_MIB,
+) {
+    /** Native environment exports required before llama.cpp initializes its backend. */
+    val environment: Map<String, String>
+        get() = if (openClRequested &&
+            (gpuLayers != 0 || moeStreaming)
+        ) {
+            mapOf(LlamaConfigBuilder.OPENCL_ADRENO_XMEM_ENV to "1")
+        } else {
+            emptyMap()
+        }
+
+    /** Effective layer offload after the runtime OpenCL probe (CPU fallback when unavailable). */
+    fun resolvedGpuLayers(openClAvailable: Boolean, adreno: Boolean = true): Int =
+        if (!openClRequested || !openClAvailable) 0
+        else if (!adreno && gpuLayers != 0) gpuLayers
+        else gpuLayers
+}
 
 object LlamaConfigBuilder {
     const val MIN_CONTEXT = 2048
@@ -32,6 +55,13 @@ object LlamaConfigBuilder {
     const val FLASH_ATTN_DISABLED = 0
     const val FLASH_ATTN_ENABLED = 1
     const val MOE_EXPERT_PATTERN = "\\.ffn_(up|down|gate|gate_up)_(ch|)exps"
+    const val DEFAULT_GPU_THREADS = 4
+    const val DEFAULT_CACHE_REUSE = 256
+    const val DEFAULT_CACHE_RAM_MIB = 1024
+    const val DEFAULT_MOE_CACHE_MIB = 512
+    const val OPENCL_ADRENO_XMEM_ENV = "GGML_OPENCL_ADRENO_XMEM_GEMM"
+    /** Default safe context for large MoE streaming; higher values up to 16K can be chosen. */
+    const val MOE_STREAMING_DEFAULT_CONTEXT = 4096
 
     fun kvType(name: String): Int = when (name.lowercase()) {
         "f16", "fp16" -> GGML_TYPE_F16
@@ -48,25 +78,68 @@ object LlamaConfigBuilder {
     }
 
     fun build(config: LoadConfig): LlamaNativeConfig {
-        val ctx = config.contextSize.coerceIn(MIN_CONTEXT, MAX_CONTEXT)
-        val threads = config.threads.coerceIn(1, 16)
-        val kv = kvType(config.kvCacheType)
+        val rawCtx = if (config.moeStreaming && config.contextSize <= 0) {
+            MOE_STREAMING_DEFAULT_CONTEXT
+        } else {
+            config.contextSize
+        }
+        val ctx = rawCtx.coerceIn(MIN_CONTEXT, MAX_CONTEXT)
+        val wantsGpu = config.backend == BackendPreference.GPU ||
+            config.backend == BackendPreference.HYBRID ||
+            config.backend == BackendPreference.AUTO
+        val gpuMode = config.backend == BackendPreference.GPU || config.backend == BackendPreference.HYBRID
+        // GPU / hybrid modes default to 4 CPU helper threads and f16 KV caches. An explicit q4_0
+        // or f16 choice is honoured; the generic default q8_0 for CPU becomes f16 on GPU.
+        val threads = if (gpuMode) {
+            config.threads.coerceIn(1, 16).let { chosen ->
+                if (chosen == Runtime.getRuntime().availableProcessors().coerceIn(2, 8)) {
+                    DEFAULT_GPU_THREADS
+                } else {
+                    chosen
+                }
+            }
+        } else {
+            config.threads.coerceIn(1, 16)
+        }
+        val requestedKv = config.kvCacheType.trim().lowercase()
+        val effectiveKvName = if (gpuMode && (requestedKv.isBlank() || requestedKv == "q8_0" || requestedKv == "q8")) {
+            "f16"
+        } else {
+            config.kvCacheType
+        }
+        val kv = kvType(effectiveKvName)
         val moe = config.nCpuMoe.coerceIn(0, 128)
+        val streaming = config.moeStreaming
+        val moeActive = moe > 0 || streaming || config.isMoe ||
+            config.backend == BackendPreference.HYBRID
+        val pattern = if (moeActive) MOE_EXPERT_PATTERN else null
+        val useMmap = if (streaming) true else config.useMmap
+        val moeCacheBytes = if (streaming && config.moeCacheMib > 0) {
+            config.moeCacheMib.toLong() * 1024L * 1024L
+        } else {
+            0L
+        }
         return LlamaNativeConfig(
             modelPath = config.modelPath,
             contextSize = ctx,
             threads = threads,
             batch = minOf(512, ctx),
             ubatch = minOf(512, ctx),
-            // The bundled llama.cpp is CPU-only (no Vulkan/OpenCL backend compiled); GPU requests
-            // are reported as unsupported by capabilities() and stay on CPU.
-            gpuLayers = 0,
+            // Negative means all layers when OpenCL is active; the JNI bridge forces 0 (CPU)
+            // when no OpenCL ICD/vendor library is present or model load fails on the GPU path.
+            gpuLayers = if (wantsGpu) -1 else 0,
             nCpuMoeLayers = moe,
-            useMmap = config.useMmap,
+            useMmap = useMmap,
             kvTypeK = kv,
             kvTypeV = kv,
             flashAttention = if (config.flashAttention) FLASH_ATTN_ENABLED else FLASH_ATTN_DISABLED,
-            moeTensorPattern = if (moe > 0) MOE_EXPERT_PATTERN else null,
+            moeTensorPattern = pattern,
+            openClRequested = wantsGpu,
+            moeStreaming = streaming,
+            moeCacheBytes = moeCacheBytes,
+            moeCacheCpuShare = if (streaming && config.moeCacheMib > 0) 0.35f else 0f,
+            cacheReuse = config.cacheReuse.coerceIn(0, 4096),
+            cacheRamMib = config.cacheRamMib.coerceIn(0, 65_536),
         )
     }
 }
@@ -90,12 +163,9 @@ object LiteRtConfigBuilder {
     fun build(config: LoadConfig): LiteRtEngineSpec {
         val ctx = config.contextSize.coerceIn(MIN_CONTEXT, MAX_CONTEXT)
         val effectiveBackend = when (config.backend) {
-            BackendPreference.AUTO, BackendPreference.NPU, BackendPreference.GPU -> when (config.backend) {
-                BackendPreference.NPU -> BackendPreference.NPU
-                BackendPreference.GPU -> BackendPreference.GPU
-                else -> BackendPreference.CPU
-            }
-            BackendPreference.CPU -> BackendPreference.CPU
+            BackendPreference.NPU -> BackendPreference.NPU
+            BackendPreference.GPU, BackendPreference.HYBRID -> BackendPreference.GPU
+            BackendPreference.AUTO, BackendPreference.CPU -> BackendPreference.CPU
         }
         return LiteRtEngineSpec(
             modelPath = config.modelPath,
@@ -130,7 +200,7 @@ object MnnConfigBuilder {
             if (it == "medium" || it == "high") it else "low"
         }
         val backend = when (config.backend) {
-            BackendPreference.GPU -> "opencl"
+            BackendPreference.GPU, BackendPreference.HYBRID -> "opencl"
             else -> "cpu"
         }
         out.put("thread_num", threads)

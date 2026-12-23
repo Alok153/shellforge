@@ -121,9 +121,9 @@ if [ "$software" = 1 ]; then
   shellforge_enable_software_gl
 elif [ -S "$dir/gpu" ] && [ -x "$dir/probe" ]; then
   if LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=virpipe VTEST_SOCKET_NAME="$dir/gpu" timeout 5 "$dir/probe" >"$dir/result" 2>&1; then
-    # VirGL works: only the virpipe transport is exported. LIBGL_ALWAYS_SOFTWARE is not
-    # inherited by the app, so hardware-accelerated apps do not silently drop to llvmpipe.
-    export GALLIUM_DRIVER=virpipe VTEST_SOCKET_NAME="$dir/gpu"
+    # VirGL works: the app itself still needs LIBGL_ALWAYS_SOFTWARE=1 so Mesa selects the
+    # virpipe Gallium driver instead of trying Android's absent host GL driver.
+    export LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=virpipe VTEST_SOCKET_NAME="$dir/gpu"
     accel=$(head -n 1 "$dir/result")
     [ -n "$accel" ] || accel=virgl
   else

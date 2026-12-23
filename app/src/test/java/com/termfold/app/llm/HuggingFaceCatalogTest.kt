@@ -412,4 +412,154 @@ class HuggingFaceCatalogTest {
         assertTrue(litert.any { it.name.contains("SmolLM2 1.7B") })
         assertTrue(litert.all { card -> card.variants.all { v -> v.files.all { it.relativePath.endsWith(".litertlm") } } })
     }
+
+    @Test
+    fun `gguf candidates require trusted author usable files and skip mmproj shards mtp and task`() {
+        assertTrue(HuggingFaceCatalog.isCandidate(
+            HuggingFaceCatalog.AUTHOR_UNSLOTH,
+            summary("unsloth/Qwen3-4B-Instruct-2507-GGUF", listOf("Qwen3-4B-Q4_K_M.gguf")),
+        ))
+        assertFalse(HuggingFaceCatalog.isCandidate(
+            "random-author",
+            summary("random-author/Qwen3-4B-GGUF", listOf("model-Q4_K_M.gguf")),
+        ))
+        assertFalse(HuggingFaceCatalog.isCandidate(
+            HuggingFaceCatalog.AUTHOR_UNSLOTH,
+            summary("unsloth/Whisper-GGUF", listOf("model-Q4_K_M.gguf")),
+        ))
+        assertFalse(HuggingFaceCatalog.isCandidate(
+            HuggingFaceCatalog.AUTHOR_UNSLOTH,
+            summary("unsloth/Only-Task-GGUF", listOf("model.task")),
+        ))
+        assertFalse(HuggingFaceCatalog.isCandidate(
+            HuggingFaceCatalog.AUTHOR_BARTOWSKI,
+            summary("bartowski/Only-Mmproj-GGUF", listOf("mmproj-F16.gguf")),
+        ))
+        assertFalse(HuggingFaceCatalog.isUsableGgufName("mmproj-f16.gguf"))
+        assertFalse(HuggingFaceCatalog.isUsableGgufName("model-00001-of-00003.gguf"))
+        assertFalse(HuggingFaceCatalog.isUsableGgufName("mtp/model-Q4_K_M.gguf"))
+        assertTrue(HuggingFaceCatalog.isUsableGgufName("folder/model-Q4_K_M.gguf"))
+        assertFalse(HuggingFaceCatalog.isUsableGgufName("model.task"))
+    }
+
+    @Test
+    fun `gguf entry builds preferred quant variants sibling mmproj and MoE uncensored tags`() {
+        val entry = HuggingFaceCatalog.entryFor(
+            HuggingFaceCatalog.AUTHOR_UNSLOTH,
+            detail(
+                "unsloth/Qwen3-30B-A3B-Abliterated-GGUF",
+                listOf(
+                    "README.md" to 100L,
+                    "mmproj-F16.gguf" to 900_000_000L,
+                    "Qwen3-30B-A3B-Q4_K_M.gguf" to 18_000_000_000L,
+                    "Qwen3-30B-A3B-Q3_K_M.gguf" to 14_000_000_000L,
+                    "Qwen3-30B-A3B-Q5_K_M.gguf" to 21_000_000_000L,
+                    "Qwen3-30B-A3B-IQ4_XS.gguf" to 16_000_000_000L,
+                    "Qwen3-30B-A3B-Q8_0.gguf" to 32_000_000_000L,
+                    "Qwen3-30B-A3B-00001-of-00002.gguf" to 9_000_000_000L,
+                    "mtp/extra-Q4_K_M.gguf" to 1_000L,
+                    "legacy.task" to 5L,
+                    "Qwen3-30B-A3B-F16.gguf" to 60_000_000_000L,
+                ),
+                tags = listOf("text-generation", "moe", "license:apache-2.0"),
+                pipeline = "text-generation",
+            ),
+        )
+        assertNotNull(entry)
+        entry!!
+        assertEquals(EngineKind.LLAMA_CPP, entry.engine)
+        assertEquals("Qwen3", entry.family)
+        assertTrue(entry.id.startsWith("hf-gguf-"))
+        val labels = entry.variants.map { it.label }
+        assertEquals(listOf("Q4_K_M", "Q3_K_M", "Q5_K_M", "IQ4_XS"), labels)
+        assertTrue(entry.tags.containsAll(listOf("GGUF", "Hugging Face", "+mmproj", "MoE", "Uncensored")))
+        assertTrue(entry.supportsVision)
+        assertTrue(entry.variants.all { it.mmprojFile != null && it.mmprojFile!!.relativePath == "mmproj-F16.gguf" })
+        assertEquals("Q4_K_M", entry.variants.first().label)
+        assertEquals(18_000_000_000L, entry.variants.first().files.single().sizeBytes)
+        assertTrue(entry.variants.none { it.files.any { f -> f.relativePath.endsWith(".task") || f.relativePath.endsWith(".gguf").not() } })
+        assertTrue(entry.variants.all { it.files.single().relativePath.contains("Qwen3-30B-A3B-") && !it.files.single().relativePath.contains("0000") && !it.files.single().relativePath.endsWith("F16.gguf") && !it.files.single().relativePath.startsWith("mtp/") })
+        assertEquals(4096, entry.defaultContext)
+        assertEquals(BackendPreference.AUTO, entry.defaultBackend)
+    }
+
+    @Test
+    fun `gguf family derivation covers coding reasoning and vision families`() {
+        fun familyOf(repo: String): String {
+            val entry = HuggingFaceCatalog.entryFor(
+                HuggingFaceCatalog.AUTHOR_BARTOWSKI,
+                detail(
+                    "bartowski/$repo",
+                    listOf("$repo-Q4_K_M.gguf" to 1_000_000L),
+                    tags = listOf("text-generation"),
+                    pipeline = "text-generation",
+                ),
+            )
+            assertNotNull("expected entry for $repo", entry)
+            return entry!!.family
+        }
+        assertEquals("Qwen3.5", familyOf("Qwen3.5-9B-GGUF"))
+        assertEquals("Qwen3 Coder", familyOf("Qwen3-Coder-30B-A3B-Instruct-GGUF"))
+        assertEquals("Qwen2.5 Coder", familyOf("Qwen2.5-Coder-7B-Instruct-GGUF"))
+        assertEquals("Gemma 4", familyOf("Gemma-4-E4B-it-GGUF"))
+        assertEquals("Gemma 3", familyOf("Gemma-3-12B-it-GGUF"))
+        assertEquals("DeepSeek R1", familyOf("DeepSeek-R1-Distill-Qwen-7B-GGUF"))
+        assertEquals("Llama 3.2", familyOf("Llama-3.2-3B-Instruct-GGUF"))
+        assertEquals("Llama 3.3", familyOf("Llama-3.3-70B-Instruct-GGUF"))
+        assertEquals("Phi-4", familyOf("Phi-4-mini-instruct-GGUF"))
+        assertEquals("Mistral", familyOf("Mistral-7B-Instruct-v0.3-GGUF"))
+        assertEquals("Devstral", familyOf("Devstral-Small-2505-GGUF"))
+        // Untrusted search results are rejected by entryFor because the author must match.
+        assertNull(HuggingFaceCatalog.entryFor("unsloth", detail("bartowski/X-GGUF", listOf("X-Q4_K_M.gguf" to 10L))))
+        // No usable quant preference means no GGUF card.
+        assertNull(HuggingFaceCatalog.entryFor(
+            HuggingFaceCatalog.AUTHOR_UNSLOTH,
+            detail("unsloth/No-Quant-GGUF", listOf("model-F16.gguf" to 10L, "model.task" to 10L)),
+        ))
+    }
+
+    @Test
+    fun `direct GGUF search accepts any author filters media and skips detail fetch for rejections`() = runBlocking {
+        val requested = java.util.Collections.synchronizedList(ArrayList<String>())
+        val entries = HuggingFaceCatalog.searchGguf("qwen3 abliterated", fetch = { url ->
+            requested += url
+            when {
+                url.contains("search=qwen3%20abliterated") -> """
+                    [
+                      {"id":"someone/Qwen3-8B-Abliterated-GGUF","tags":["text-generation"],
+                       "siblings":[{"rfilename":"Qwen3-8B-Q4_K_M.gguf"}]},
+                      {"id":"someone/Whisper-GGUF","tags":["audio"],
+                       "siblings":[{"rfilename":"whisper-Q4_K_M.gguf"}]},
+                      {"id":"someone/No-Gguf-Task","tags":["text-generation"],
+                       "siblings":[{"rfilename":"legacy.task"}]}
+                    ]
+                """.trimIndent()
+                url == "https://huggingface.co/api/models/someone/Qwen3-8B-Abliterated-GGUF?blobs=true" -> """
+                    {"id":"someone/Qwen3-8B-Abliterated-GGUF","tags":["text-generation"],
+                     "siblings":[{"rfilename":"Qwen3-8B-Q4_K_M.gguf","size":5200000000}]}
+                """.trimIndent()
+                else -> throw AssertionError("Unexpected fetch: $url")
+            }
+        })
+        assertEquals(1, entries.size)
+        val entry = entries.single()
+        assertEquals(EngineKind.LLAMA_CPP, entry.engine)
+        assertEquals(5_200_000_000L, entry.variants.single().files.single().sizeBytes)
+        assertTrue(entry.tags.contains("Uncensored"))
+        assertTrue(requested.any { it.contains("filter=gguf") })
+        assertEquals(1, requested.count { it.contains("?blobs=true") })
+        assertTrue(requested.none { it.contains("Whisper") || it.contains("No-Gguf") })
+    }
+
+    @Test
+    fun `live sync includes trusted GGUF authors`() {
+        assertTrue(HuggingFaceCatalog.SYNC_AUTHORS.containsAll(listOf("taobao-mnn", "litert-community")))
+        listOf("unsloth", "bartowski", "Qwen", "ggml-org", "mradermacher").forEach { author ->
+            assertTrue(author, HuggingFaceCatalog.SYNC_AUTHORS.contains(author))
+            assertEquals(
+                "https://huggingface.co/api/models?author=$author&limit=100&expand[]=siblings&expand[]=tags",
+                HuggingFaceCatalog.listUrl(author),
+            )
+        }
+    }
 }

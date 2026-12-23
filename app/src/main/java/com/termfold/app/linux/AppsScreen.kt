@@ -129,6 +129,7 @@ fun AppsScreen(onOpenDrawer: () -> Unit = {}, onSubScreenChange: (Boolean) -> Un
     local?.let { source ->
         var bin by remember(source) { mutableStateOf(source.app.bin) }
         var desktop by remember(source) { mutableStateOf(true) }
+        var minimal by remember(source) { mutableStateOf(false) }
         val app = source.app.copy(bin=bin.trim(), desktop=desktop)
         AlertDialog(onDismissRequest={ LinuxApps.discard(source) }, shape=RectangleShape,
             title={ Text(if (app.image) "Import AppImage" else "Install " + app.pkg) },
@@ -141,12 +142,20 @@ fun AppsScreen(onOpenDrawer: () -> Unit = {}, onSubScreenChange: (Boolean) -> Un
                         Text("Graphical app", Modifier.weight(1f))
                         Switch(desktop,{ desktop=it })
                     }
+                    Row(verticalAlignment=Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text("Minimal install (skip recommends)")
+                            Text("Recommended packages add runtimes, codecs and desktop integration. Keep off for GUI apps.",
+                                style=MaterialTheme.typography.bodySmall, color=Palette.TextDim)
+                        }
+                        Switch(minimal,{ minimal=it })
+                    }
                     Text("Only install files you trust. Apps can access your Debian files.",
                         style=MaterialTheme.typography.bodySmall)
                 }
             },
             dismissButton={ TextButton({ LinuxApps.discard(source) }) { Text("Cancel") } },
-            confirmButton={ TextButton({ store=false; LinuxApps.install(c,app,source) }, enabled=app.valid && !busy) {
+            confirmButton={ TextButton({ store=false; LinuxApps.install(c,app,source,minimal) }, enabled=app.valid && !busy) {
                 Text("Install")
             } })
     }
@@ -154,6 +163,7 @@ fun AppsScreen(onOpenDrawer: () -> Unit = {}, onSubScreenChange: (Boolean) -> Un
         var pkg by remember { mutableStateOf(initial.pkg) }
         var bin by remember { mutableStateOf(initial.bin) }
         var desktop by remember { mutableStateOf(initial.desktop) }
+        var minimal by remember { mutableStateOf(false) }
         val app=LinuxApp(pkg.trim(),bin.trim().ifEmpty { pkg.trim() },desktop)
         AlertDialog(onDismissRequest={edit=null},shape=RectangleShape,title={Text("Install from Debian")},
             text={
@@ -164,13 +174,21 @@ fun AppsScreen(onOpenDrawer: () -> Unit = {}, onSubScreenChange: (Boolean) -> Un
                         Text("Graphical app",Modifier.weight(1f))
                         Switch(desktop,{desktop=it})
                     }
+                    Row(verticalAlignment=Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text("Minimal install (skip recommends)")
+                            Text("Recommended packages add runtimes, codecs and desktop integration. Keep off for GUI apps.",
+                                style=MaterialTheme.typography.bodySmall, color=Palette.TextDim)
+                        }
+                        Switch(minimal,{minimal=it})
+                    }
                     Text(if (desktop) "The first install also downloads the X11 desktop tools. Graphics support depends on the device."
                         else "Opens in a terminal. The first session may install the Debian toolchain.",
                         style=MaterialTheme.typography.bodySmall)
                 }
             },
             dismissButton={TextButton({edit=null}) { Text("Cancel") }},
-            confirmButton={TextButton({edit=null; store=false; LinuxApps.install(c,app)},enabled=app.valid && !busy) { Text("Install") }})
+            confirmButton={TextButton({edit=null; store=false; LinuxApps.install(c,app,minimal=minimal)},enabled=app.valid && !busy) { Text("Install") }})
     }
 }
 

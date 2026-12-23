@@ -143,7 +143,14 @@ internal fun InstallStore(installed: List<LinuxApp>, busy: Boolean, back: () -> 
                     if (icon != null) coil.compose.AsyncImage(icon,null,Modifier.size(40.dp))
                     else LauncherIcon(app.bin,app.bin,null,40.dp,packageFallback=true)
                     Column(Modifier.weight(1f).padding(horizontal=14.dp)) {
-                        Text(app.bin,color=Palette.Text,maxLines=1,overflow=TextOverflow.Ellipsis)
+                        Row(verticalAlignment=Alignment.CenterVertically, horizontalArrangement=Arrangement.spacedBy(6.dp)) {
+                            Text(app.bin,color=Palette.Text,maxLines=1,overflow=TextOverflow.Ellipsis,modifier=Modifier.weight(1f, fill=false))
+                            if (app.verified) {
+                                Text("Verified", color=Palette.Green, style=MaterialTheme.typography.labelSmall,
+                                    modifier=Modifier.clip(RoundedCornerShape(50)).background(Palette.Green.copy(alpha=.12f))
+                                        .padding(horizontal=6.dp, vertical=1.dp))
+                            }
+                        }
                         if (app.pkg != app.bin) Text(app.pkg,color=Palette.TextDim,style=MaterialTheme.typography.bodySmall)
                     }
                     if (installedHere) Icon(TermFoldIcons.Check,"Installed",tint=Palette.TextDim)

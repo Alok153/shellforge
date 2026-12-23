@@ -11,9 +11,14 @@ shellforge_log_line() {
 
 shellforge_enable_software_gl() {
   export LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe MESA_LOADER_DRIVER_OVERRIDE=llvmpipe
-  export GDK_DISABLE=gl,vulkan GDK_GL=disable GSK_RENDERER=cairo
   export GDK_BACKEND=x11 QT_X11_NO_MITSHM=1 NO_AT_BRIDGE=1 LIBGL_DRI3_DISABLE=1
   export XLIB_SKIP_ARGB_VISUALS=1
+}
+
+shellforge_enable_software_toolkit() {
+  # GTK/GDK compositor workarounds are opt-in software rendering only; VirGL fallback still
+  # uses llvmpipe without disabling the toolkit's GL integration.
+  export GDK_DISABLE=gl,vulkan GDK_GL=disable GSK_RENDERER=cairo
 }
 
 shellforge_prepare_java() {
@@ -37,6 +42,7 @@ shellforge_prepare_env() {
   shellforge_prepare_java
   if [ "${software:-0}" = 1 ]; then
     shellforge_enable_software_gl
+    shellforge_enable_software_toolkit
   fi
 }
 

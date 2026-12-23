@@ -7,15 +7,16 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.withContext
-import java.util.concurrent.atomic.AtomicLong
 
 /**
- * llama.cpp backend using the bundled CPU-only ARM64 runtime (`libllama.so`) and its JNI bridge.
+ * llama.cpp backend using the bundled ARM64 runtime (`libllama.so`) and its JNI bridge.
  *
- * Defaults follow the Local Models contract: 4096 context (clamped 2048..16384), q8_0 KV cache,
- * mmap on, optional CPU expert offload for MoE models. This build has no Vulkan/OpenCL backend
- * linked, so GPU requests stay on CPU and `capabilities()` reports that honestly. Vision
- * (`+mmproj`) is accepted in config but not available in this CPU build.
+ * Defaults follow the Local Models contract: 4096 context (clamped 2048..16384), q8_0 KV cache
+ * on CPU, mmap on, OpenCL Adreno kernels compiled in. Auto/GPU/Hybrid request full GPU offload
+ * with f16 KV and `GGML_OPENCL_ADRENO_XMEM_GEMM=1`; the native bridge probes the patched ICD
+ * loader at runtime and transparently falls back to CPU when OpenCL is unavailable or fails.
+ * MoE disk streaming keeps routed experts in mmap/CPU storage, and prompt KV prefix reuse is
+ * enabled by default (`cacheReuse = 256`, `cacheRamMib = 1024`).
  */
 class LlamaCppBackend : LocalEngineBackend {
 
@@ -31,6 +32,21 @@ class LlamaCppBackend : LocalEngineBackend {
 
     @Volatile
     private var tokensPerSec: Double = 0.0
+
+    @Volatile
+    private var prefillTokensPerSec: Double = 0.0
+
+    @Volatile
+    private var decodeTokensPerSec: Double = 0.0
+
+    @Volatile
+    private var backendLabel: String = "CPU"
+
+    @Volatile
+    private var backendNote: String = ""
+
+    @Volatile
+    private var resolvedGpuLayers: Int = 0
 
     override suspend fun load(config: LoadConfig) {
         withContext(Dispatchers.IO) {
@@ -49,6 +65,13 @@ class LlamaCppBackend : LocalEngineBackend {
                     kvTypeK = native.kvTypeK,
                     kvTypeV = native.kvTypeV,
                     flashAttn = native.flashAttention,
+                    moeStreaming = native.moeStreaming,
+                    moeCacheBytes = native.moeCacheBytes,
+                    moeCacheCpuShare = native.moeCacheCpuShare,
+                    openClRequested = native.openClRequested,
+                    moeTensorPattern = native.moeTensorPattern,
+                    cacheReuse = native.cacheReuse,
+                    cacheRamMib = native.cacheRamMib,
                 )
             } catch (t: Throwable) {
                 throw IllegalStateException(
@@ -57,10 +80,19 @@ class LlamaCppBackend : LocalEngineBackend {
                 )
             }
             if (h == 0L) throw IllegalStateException("llama.cpp returned an empty model handle")
+            val label = runCatching { LlamaBridge.nativeBackendLabel(h) }.getOrDefault("CPU")
+                .ifBlank { "CPU" }
+            val note = runCatching { LlamaBridge.nativeBackendNote(h) }.getOrDefault("")
+            val gpuLayers = runCatching { LlamaBridge.nativeResolvedGpuLayers(h) }.getOrDefault(0)
             synchronized(lock) {
                 handle = h
                 loaded = config
                 tokensPerSec = 0.0
+                prefillTokensPerSec = 0.0
+                decodeTokensPerSec = 0.0
+                backendLabel = label
+                backendNote = note
+                resolvedGpuLayers = gpuLayers
             }
         }
     }
@@ -78,6 +110,11 @@ class LlamaCppBackend : LocalEngineBackend {
                 runCatching { LlamaBridge.nativeUnload(h) }
             }
             tokensPerSec = 0.0
+            prefillTokensPerSec = 0.0
+            decodeTokensPerSec = 0.0
+            backendLabel = "CPU"
+            backendNote = ""
+            resolvedGpuLayers = 0
         }
     }
 
@@ -115,8 +152,7 @@ class LlamaCppBackend : LocalEngineBackend {
                 LlamaBridge.nativeLastError(h).ifBlank { "llama.cpp failed to start generation" },
             )
         }
-
-        val turnStartNs = System.nanoTime()
+        updatePrefillRate(h)
         var emittedTokens = 0L
         var cancelled = false
         try {
@@ -125,9 +161,23 @@ class LlamaCppBackend : LocalEngineBackend {
                 if (bytes.isEmpty()) continue
                 val text = String(bytes, Charsets.UTF_8)
                 emittedTokens++
-                val elapsedSec = (System.nanoTime() - turnStartNs) / 1_000_000_000.0
-                if (elapsedSec > 0.05) tokensPerSec = emittedTokens / elapsedSec
+                val elapsedSec = LlamaBridge.nativeDecodeSeconds(h)
+                val decoded = LlamaBridge.nativeGeneratedTokens(h)
+                val rate = if (elapsedSec > 0.0 && decoded > 0) decoded / elapsedSec else 0.0
+                if (rate > 0.0) {
+                    decodeTokensPerSec = rate
+                    tokensPerSec = rate
+                } else if (emittedTokens > 0) {
+                    tokensPerSec = emittedTokens.toDouble()
+                }
                 emit(text)
+            }
+            updatePrefillRate(h)
+            val elapsedSec = LlamaBridge.nativeDecodeSeconds(h)
+            val decoded = LlamaBridge.nativeGeneratedTokens(h)
+            if (elapsedSec > 0.0 && decoded > 0) {
+                decodeTokensPerSec = decoded / elapsedSec
+                tokensPerSec = decodeTokensPerSec
             }
             val error = LlamaBridge.nativeLastError(h)
             if (error.isNotBlank() && !error.contains("cancel", ignoreCase = true)) {
@@ -142,21 +192,34 @@ class LlamaCppBackend : LocalEngineBackend {
         }
     }.flowOn(Dispatchers.IO)
 
+    private fun updatePrefillRate(h: Long) {
+        val tokens = runCatching { LlamaBridge.nativePromptTokens(h) }.getOrDefault(0)
+        val seconds = runCatching { LlamaBridge.nativePrefillSeconds(h) }.getOrDefault(0.0)
+        if (tokens > 0 && seconds > 0.0) {
+            prefillTokensPerSec = tokens / seconds
+        }
+    }
+
     override fun capabilities(): EngineCapabilities {
         val cfg = loaded
+        val label = backendLabel
         return EngineCapabilities(
             engine = EngineKind.LLAMA_CPP,
             supportsVision = false,
-            supportsGpu = false,
+            supportsGpu = true,
             supportsNpu = false,
-            supportsOpenCl = false,
+            supportsOpenCl = true,
             supportsToolPromptAdapter = true,
             contextMin = LlamaConfigBuilder.MIN_CONTEXT,
             contextMax = LlamaConfigBuilder.MAX_CONTEXT,
             note = buildString {
-                append("CPU ARMv8.2 dotprod/i8mm · q8_0 KV · mmap")
-                if ((cfg?.nCpuMoe ?: 0) > 0) append(" · CPU MoE experts")
-                append(" · GPU/Vulkan/OpenCL not compiled into this build")
+                append("ARMv8.2 dotprod/i8mm CPU · OpenCL/Adreno kernels")
+                append(" · live backend: $label")
+                if (resolvedGpuLayers != 0) append(" (${if (resolvedGpuLayers < 0) "all" else resolvedGpuLayers} layers)")
+                append(" · f16/q8_0 KV · prompt cache reuse")
+                if (cfg?.moeStreaming == true || cfg?.isMoe == true) append(" · MoE Disk Streaming (mmap/CPU experts)")
+                if (cfg?.nCpuMoe?.let { it > 0 } == true) append(" · ${cfg.nCpuMoe} CPU MoE layers")
+                if (backendNote.isNotBlank()) append(" · $backendNote")
             },
         )
     }
@@ -167,7 +230,8 @@ class LlamaCppBackend : LocalEngineBackend {
             runCatching { LlamaBridge.nativeContextSize(it) }.getOrDefault(cfg?.contextSize ?: 0)
         } ?: 0
         val modelBytes = cfg?.modelBytes ?: 0L
-        val kvPerToken = LlamaConfigBuilder.kvBytesPerToken(cfg?.kvCacheType ?: "q8_0")
+        val effectiveKv = if (resolvedGpuLayers != 0) "f16" else (cfg?.kvCacheType ?: "q8_0")
+        val kvPerToken = LlamaConfigBuilder.kvBytesPerToken(effectiveKv)
         val kvBytes = kvPerToken * ctx
         return EngineMemoryStats(
             rssMb = PreflightGuard.currentRssMb(),
@@ -175,7 +239,11 @@ class LlamaCppBackend : LocalEngineBackend {
             kvCacheBytes = kvBytes,
             contextTokens = ctx,
             availableRamMb = PreflightGuard.availableRamMb(),
-            tokensPerSec = tokensPerSec,
+            tokensPerSec = if (decodeTokensPerSec > 0.0) decodeTokensPerSec else tokensPerSec,
+            prefillTokensPerSec = prefillTokensPerSec,
+            decodeTokensPerSec = decodeTokensPerSec,
+            backendLabel = backendLabel,
+            backendNote = backendNote.ifBlank { null },
         )
     }
 }

@@ -16,7 +16,8 @@ import java.io.File
  *
  * The JNI bridge overlays request-time settings (thread count, precision, CPU/OpenCL backend,
  * context size, sampler) on the model's own config, runs `Llm::response` on a worker thread and
- * drains its streamed UTF-8 output through the shared native queue.
+ * drains its streamed UTF-8 output through the shared native queue. GPU/Hybrid choices request
+ * the OpenCL backend and fall back to CPU with an honest note when no OpenCL runtime exists.
  */
 class MnnLlmBackend : LocalEngineBackend {
 
@@ -33,6 +34,18 @@ class MnnLlmBackend : LocalEngineBackend {
     @Volatile
     private var tokensPerSec: Double = 0.0
 
+    @Volatile
+    private var prefillTokensPerSec: Double = 0.0
+
+    @Volatile
+    private var decodeTokensPerSec: Double = 0.0
+
+    @Volatile
+    private var backendLabel: String = "CPU"
+
+    @Volatile
+    private var backendNote: String? = null
+
     override suspend fun load(config: LoadConfig) {
         withContext(Dispatchers.IO) {
             unload()
@@ -44,8 +57,16 @@ class MnnLlmBackend : LocalEngineBackend {
             if (!baseConfigFile.isFile) {
                 throw IllegalStateException("MNN model folder is missing llm_config.json: ${config.modelPath}")
             }
+            val wantsOpenCl = config.backend == BackendPreference.GPU ||
+                config.backend == BackendPreference.HYBRID
+            val openCl = if (wantsOpenCl) OpenClRuntime.detectDevice() else null
+            val effective = if (wantsOpenCl && openCl?.openClAvailable != true) {
+                config.copy(backend = BackendPreference.CPU)
+            } else {
+                config
+            }
             val baseJson = runCatching { baseConfigFile.readText() }.getOrNull()
-            val mergedJson = MnnConfigBuilder.buildJson(config, baseJson)
+            val mergedJson = MnnConfigBuilder.buildJson(effective, baseJson)
             val h = try {
                 MnnBridge.nativeLoad(dir.absolutePath, mergedJson)
             } catch (t: Throwable) {
@@ -57,8 +78,19 @@ class MnnLlmBackend : LocalEngineBackend {
             if (h == 0L) throw IllegalStateException("MNN returned an empty model handle")
             synchronized(lock) {
                 handle = h
-                loaded = config
+                loaded = effective
                 tokensPerSec = 0.0
+                prefillTokensPerSec = 0.0
+                decodeTokensPerSec = 0.0
+                val usingOpenCl = effective.backend == BackendPreference.GPU ||
+                    effective.backend == BackendPreference.HYBRID
+                backendLabel = if (usingOpenCl) "MNN OpenCL" else "CPU"
+                backendNote = when {
+                    wantsOpenCl && openCl?.openClAvailable != true ->
+                        (openCl?.note ?: "OpenCL runtime unavailable") + "; CPU fallback"
+                    usingOpenCl -> "MNN OpenCL backend"
+                    else -> null
+                }
             }
         }
     }
@@ -76,6 +108,10 @@ class MnnLlmBackend : LocalEngineBackend {
                 runCatching { MnnBridge.nativeUnload(old) }
             }
             tokensPerSec = 0.0
+            prefillTokensPerSec = 0.0
+            decodeTokensPerSec = 0.0
+            backendLabel = "CPU"
+            backendNote = null
         }
     }
 
@@ -99,7 +135,10 @@ class MnnLlmBackend : LocalEngineBackend {
             }
         }.toTypedArray()
         val contents = adapted.map { it.content }.toTypedArray()
+        val promptChars = contents.sumOf { it.length }.coerceAtLeast(1)
+        val estimatedPromptTokens = (promptChars / 4).coerceAtLeast(1)
 
+        val turnStartNs = System.nanoTime()
         val started = MnnBridge.nativeStart(
             handle = h,
             roles = roles,
@@ -116,7 +155,7 @@ class MnnLlmBackend : LocalEngineBackend {
             )
         }
 
-        val turnStartNs = System.nanoTime()
+        var firstChunkNs = 0L
         var emitted = 0L
         var cancelledByFlow = false
         try {
@@ -128,10 +167,24 @@ class MnnLlmBackend : LocalEngineBackend {
                 }
                 val bytes = MnnBridge.nativeNext(h, 200L) ?: break
                 if (bytes.isEmpty()) continue
+                val now = System.nanoTime()
+                if (firstChunkNs == 0L) {
+                    firstChunkNs = now
+                    val prefillSec = (firstChunkNs - turnStartNs) / 1_000_000_000.0
+                    if (prefillSec > 0.01) {
+                        prefillTokensPerSec = estimatedPromptTokens / prefillSec
+                    }
+                }
                 val text = String(bytes, Charsets.UTF_8)
                 emitted++
-                val elapsedSec = (System.nanoTime() - turnStartNs) / 1_000_000_000.0
-                if (elapsedSec > 0.05) tokensPerSec = emitted / elapsedSec
+                val decodeSec = (now - firstChunkNs) / 1_000_000_000.0
+                if (decodeSec > 0.05 && emitted > 1) {
+                    decodeTokensPerSec = (emitted - 1) / decodeSec
+                    tokensPerSec = decodeTokensPerSec
+                } else if (emitted > 0) {
+                    val totalSec = (now - turnStartNs) / 1_000_000_000.0
+                    if (totalSec > 0.05) tokensPerSec = emitted / totalSec
+                }
                 emit(text)
             }
             val error = MnnBridge.nativeLastError(h)
@@ -146,17 +199,25 @@ class MnnLlmBackend : LocalEngineBackend {
         }
     }.flowOn(Dispatchers.IO)
 
-    override fun capabilities(): EngineCapabilities = EngineCapabilities(
-        engine = EngineKind.MNN,
-        supportsVision = false,
-        supportsGpu = true,
-        supportsNpu = false,
-        supportsOpenCl = true,
-        supportsToolPromptAdapter = true,
-        contextMin = MnnConfigBuilder.MIN_CONTEXT,
-        contextMax = MnnConfigBuilder.MAX_CONTEXT,
-        note = "MNN-LLM .mnn folders · CPU/OpenCL · configurable thread count and precision",
-    )
+    override fun capabilities(): EngineCapabilities {
+        val cfg = loaded
+        return EngineCapabilities(
+            engine = EngineKind.MNN,
+            supportsVision = false,
+            supportsGpu = true,
+            supportsNpu = false,
+            supportsOpenCl = true,
+            supportsToolPromptAdapter = true,
+            contextMin = MnnConfigBuilder.MIN_CONTEXT,
+            contextMax = MnnConfigBuilder.MAX_CONTEXT,
+            note = buildString {
+                append("MNN-LLM .mnn folders · CPU/OpenCL · live backend: $backendLabel")
+                append(" · configurable threads/precision · NPU is only available for LiteRT-LM")
+                if (!backendNote.isNullOrBlank()) append(" · $backendNote")
+                if (cfg?.moeStreaming == true) append(" · MoE disk streaming (mmap)")
+            },
+        )
+    }
 
     override fun memoryStats(): EngineMemoryStats {
         val cfg = loaded
@@ -168,7 +229,11 @@ class MnnLlmBackend : LocalEngineBackend {
             kvCacheBytes = kv,
             contextTokens = ctx,
             availableRamMb = PreflightGuard.availableRamMb(),
-            tokensPerSec = tokensPerSec,
+            tokensPerSec = if (decodeTokensPerSec > 0.0) decodeTokensPerSec else tokensPerSec,
+            prefillTokensPerSec = prefillTokensPerSec,
+            decodeTokensPerSec = decodeTokensPerSec,
+            backendLabel = backendLabel,
+            backendNote = backendNote,
         )
     }
 }

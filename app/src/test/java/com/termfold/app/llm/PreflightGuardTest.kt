@@ -279,4 +279,65 @@ class PreflightGuardTest {
         assertEquals("2 MB", PreflightGuard.formatBytes(2L * 1024 * 1024))
         assertEquals("1.50 GB", PreflightGuard.formatBytes(3L * 512 * 1024 * 1024))
     }
+
+    @Test
+    fun `large MoE is blocked without streaming and allowed with disk streaming on 12 GB`() {
+        val total = 12L * 1024 * 1024 * 1024
+        val model = 18L * 1024 * 1024 * 1024
+        val base = PreflightRequest(
+            modelBytes = model,
+            contextSize = 4096,
+            availableRamBytes = total,
+            availableStorageBytes = 64L * 1024 * 1024 * 1024,
+            totalRamBytes = total,
+        )
+        val blocked = PreflightGuard.check(base)
+        assertEquals(model, blocked.residentModelBytes)
+        assertFalse(blocked.totalRamOk)
+        assertFalse(blocked.canLoad)
+        assertTrue(blocked.blockReason!!.contains("RAM"))
+
+        val streamed = PreflightGuard.check(base.copy(moeStreaming = true))
+        assertTrue(streamed.moeStreaming)
+        assertEquals((model * 0.35).toLong(), streamed.residentModelBytes)
+        assertTrue(streamed.residentModelBytes < model / 2)
+        assertTrue(streamed.totalRamOk)
+        assertTrue(streamed.availableRamOk)
+        assertTrue(streamed.canLoad)
+        assertNull(streamed.blockReason)
+    }
+
+    @Test
+    fun `MoE streaming still needs at least 12 GB total RAM and full storage space`() {
+        val smallTotal = 8L * 1024 * 1024 * 1024
+        val small = PreflightGuard.check(
+            PreflightRequest(
+                modelBytes = 4L * 1024 * 1024 * 1024,
+                contextSize = 4096,
+                availableRamBytes = smallTotal,
+                availableStorageBytes = 64L * 1024 * 1024 * 1024,
+                totalRamBytes = smallTotal,
+                moeStreaming = true,
+            ),
+        )
+        assertFalse(small.totalRamOk)
+        assertFalse(small.canLoad)
+        assertTrue(small.warning!!.contains("12 GB"))
+        assertTrue(small.blockReason!!.contains("12 GB"))
+
+        val bigTotal = 12L * 1024 * 1024 * 1024
+        val noStorage = PreflightGuard.check(
+            PreflightRequest(
+                modelBytes = 20L * 1024 * 1024 * 1024,
+                contextSize = 4096,
+                availableRamBytes = bigTotal,
+                availableStorageBytes = 20L * 1024 * 1024 * 1024 + 1024L,
+                totalRamBytes = bigTotal,
+                moeStreaming = true,
+            ),
+        )
+        assertFalse(noStorage.freeSpaceOk)
+        assertFalse(noStorage.canDownload)
+        assertFalse(noStorage.canLoad)
+    }
 }

@@ -108,13 +108,11 @@ class LinuxLaunchScriptTest {
     }
 
     @Test
-    fun `virgl success does not leak software rendering and genuine fallback logs explicitly`() {
+    fun `virgl success exports software mesa for virpipe and fallback logs explicitly`() {
         val script = assembled()
-        // Probe command may force virpipe locally, but a successful probe must not export
-        // LIBGL_ALWAYS_SOFTWARE=1 for the app.
+        // Mesa on Android has no host GL driver; virpipe requires LIBGL_ALWAYS_SOFTWARE=1 too.
         assertTrue(script.contains("if LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=virpipe VTEST_SOCKET_NAME=\"\$dir/gpu\" timeout 5"))
-        assertTrue(script.contains("export GALLIUM_DRIVER=virpipe VTEST_SOCKET_NAME=\"\$dir/gpu\""))
-        assertFalse(script.contains("export LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=virpipe"))
+        assertTrue(script.contains("export LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=virpipe VTEST_SOCKET_NAME=\"\$dir/gpu\""))
         // Fallback branch enables llvmpipe/software GL and logs the reason.
         val fallback = script.substringAfter("probe_status=\$?").substringBefore("else\n  accel=software")
         assertTrue(fallback.contains("virgl_fallback=1"))
@@ -123,6 +121,16 @@ class LinuxLaunchScriptTest {
         // Header prints the Java compatibility env and thread-dump-relevant fields.
         assertTrue(script.contains("--- env: _JAVA_AWT_WM_NONREPARENTING=%s JAVA_TOOL_OPTIONS=%s"))
         assertTrue(script.contains("--- gl: virgl_fallback=%s reason=%s ---"))
+    }
+
+    @Test
+    fun `gui installs keep debian recommends unless minimal is selected`() {
+        val script = File("src/main/assets/termfold-app-install.sh").readText()
+        assertTrue(script.contains("--install-recommends"))
+        assertTrue(script.contains("minimal=\${7:-0}"))
+        assertTrue(script.contains("if [ \"\$target_mode\" = desktop ] && [ \"\$minimal\" != 1 ]; then"))
+        assertTrue(script.contains("\"\$recommends\""))
+        assertFalse(Regex("""cmd=\(apt-get[^\n]*--no-install-recommends""").containsMatchIn(script))
     }
 
     @Test

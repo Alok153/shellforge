@@ -41,6 +41,7 @@ class LocalEngineManager(private val context: Context) {
             contextSize = config.contextSize,
             engine = config.engine,
             storagePath = storagePath,
+            moeStreaming = config.moeStreaming,
         )
         return result
     }

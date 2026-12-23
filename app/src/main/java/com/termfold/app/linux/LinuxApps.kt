@@ -14,8 +14,11 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import java.io.File
 import java.util.UUID
 
+internal val VERIFIED_DEV_PACKAGES = setOf("arduino", "geany", "thonny", "firefox-esr", "x11-apps")
+
 internal data class LinuxApp(val pkg: String, val bin: String, val desktop: Boolean, val id: String = "", val image: Boolean = false) {
     val firefox get() = !image && pkg in setOf("firefox","firefox-esr") && bin in setOf("firefox","firefox-esr")
+    val verified get() = !image && pkg in VERIFIED_DEV_PACKAGES
     val command get() = if (image) "/opt/termfold-images/$id/AppRun" else bin
     val valid get() = (!image || (pkg == "image-$id" && id.matches(Regex("[0-9a-f-]{36}")))) &&
         pkg.matches(Regex("[a-z0-9][a-z0-9.+-]{1,100}")) &&
@@ -182,11 +185,11 @@ internal object LinuxApps {
         if (pending.compareAndSet(local, null)) scope.launch { local.file.delete() }
     }
 
-    fun install(context: Context, app: LinuxApp, local: LocalPackage? = null) =
-        change(context, app, false, local)
+    fun install(context: Context, app: LinuxApp, local: LocalPackage? = null, minimal: Boolean = false) =
+        change(context, app, false, local, minimal)
     fun uninstall(context: Context, app: LinuxApp) = change(context, app, true)
 
-    private fun change(context: Context, app: LinuxApp, remove: Boolean, local: LocalPackage? = null) {
+    private fun change(context: Context, app: LinuxApp, remove: Boolean, local: LocalPackage? = null, minimal: Boolean = false) {
         if (!app.valid || !operation.compareAndSet(null, app)) return
         val c = context.applicationContext
         if (local != null) pending.value = null
@@ -201,7 +204,8 @@ internal object LinuxApps {
                 val mode = if (app.desktop) "desktop" else "terminal"
                 val script = if (remove) "termfold-app-remove.sh" else "termfold-app-install.sh"
                 val p = process(c, script, app.pkg, app.bin, mode, local?.path.orEmpty(),
-                    if (app.image) app.id else "", (local?.offset ?: 0L).toString())
+                    if (app.image) app.id else "", (local?.offset ?: 0L).toString(),
+                    if (minimal) "1" else "0")
                 val tail = ArrayDeque<String>()
                 var firstError: String? = null
                 p.inputStream.bufferedReader().forEachLine { line ->

@@ -34,7 +34,7 @@ class LinuxLaunchEnvironmentTest {
         assertEquals("dummy", env["SDL_AUDIODRIVER"])
         assertEquals("/root/.shellforge/alsa-null.conf", env["ALSA_CONFIG_PATH"])
         assertEquals("none", env["PULSE_SERVER"])
-        assertFalse(env.containsKey("LIBGL_ALWAYS_SOFTWARE"))
+        assertEquals("1", env["LIBGL_ALWAYS_SOFTWARE"])
         assertEquals("/root/.shellforge/logs/apps/firefox-esr.log", env["SHELLFORGE_APP_LOG"])
         assertEquals("1", env["_JAVA_AWT_WM_NONREPARENTING"])
         assertEquals(
@@ -93,7 +93,7 @@ class LinuxLaunchEnvironmentTest {
     }
 
     @Test
-    fun `software off keeps libgl unset and java swing flags explicit`() {
+    fun `software off keeps virpipe software mesa but toolkit workarounds gated`() {
         val gpuEnv = LinuxLaunchEnvironment.graphical(
             display = "11",
             auth = "/root/tf-11/auth",
@@ -102,8 +102,11 @@ class LinuxLaunchEnvironmentTest {
             software = false,
             javaSwing = true,
         ).values
-        assertFalse(gpuEnv.containsKey("LIBGL_ALWAYS_SOFTWARE"))
+        assertEquals("1", gpuEnv["LIBGL_ALWAYS_SOFTWARE"])
         assertFalse(gpuEnv.containsKey("GALLIUM_DRIVER"))
+        assertFalse(gpuEnv.containsKey("GDK_DISABLE"))
+        assertFalse(gpuEnv.containsKey("GDK_GL"))
+        assertFalse(gpuEnv.containsKey("GSK_RENDERER"))
         assertFalse(gpuEnv.containsKey("MESA_LOADER_DRIVER_OVERRIDE"))
         assertEquals("1", gpuEnv["_JAVA_AWT_WM_NONREPARENTING"])
         assertEquals("1", gpuEnv["SHELLFORGE_JAVA_SWING"])

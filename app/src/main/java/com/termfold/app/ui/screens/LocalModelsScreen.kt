@@ -1,6 +1,8 @@
 package com.termfold.app.ui.screens
 
+import android.Manifest
 import android.content.Context
+import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -61,6 +63,7 @@ import com.termfold.app.llm.BackendPreference
 import com.termfold.app.llm.EngineKind
 import com.termfold.app.llm.EngineStatus
 import com.termfold.app.llm.HuggingFaceCatalog
+import com.termfold.app.llm.LlamaRuntimeCapabilities
 import com.termfold.app.llm.LoadConfig
 import com.termfold.app.llm.LocalEngineBackend
 import com.termfold.app.llm.LocalLlmClient
@@ -70,6 +73,11 @@ import com.termfold.app.llm.LocalModelStore
 import com.termfold.app.llm.LocalModelVariant
 import com.termfold.app.llm.LocalModelsCatalog
 import com.termfold.app.llm.LocalWiring
+import com.termfold.app.llm.ModelFamilyGroup
+import com.termfold.app.llm.ModelFamilyGrouping
+import com.termfold.app.llm.MoeDetector
+import com.termfold.app.llm.NpuRuntime
+import com.termfold.app.llm.OpenClRuntime
 import com.termfold.app.llm.PreflightGuard
 import com.termfold.app.llm.PreflightRequest
 import com.termfold.app.llm.ServerConfig
@@ -107,7 +115,11 @@ private suspend fun readSnapshot(context: Context): LocalModelsSnapshot {
             availableRamBytes = PreflightGuard.availableRamBytes(app),
             availableStorageBytes = PreflightGuard.availableStorageBytes(
                 app,
-                LocalModelStore.modelsDir(app),
+                if (LocalModelStore.hasStoragePermission(app)) {
+                    LocalModelStore.forgeRoot(app)
+                } else {
+                    LocalModelStore.modelsDir(app)
+                },
             ),
             totalRamBytes = PreflightGuard.totalRamBytes(app),
         )
@@ -354,6 +366,89 @@ fun LocalModelsScreen(
     var liveError by remember { mutableStateOf<String?>(null) }
     var liveUpdatedAt by remember { mutableStateOf(0L) }
     var liveFromCache by remember { mutableStateOf(false) }
+    var directModels by remember { mutableStateOf<List<LocalModelCatalogEntry>>(emptyList()) }
+    var directLoading by remember { mutableStateOf(false) }
+    var directProgress by remember { mutableStateOf(0f) }
+    var directError by remember { mutableStateOf<String?>(null) }
+    var directQuery by remember { mutableStateOf("") }
+    var hasStorageAccess by remember { mutableStateOf(LocalModelStore.hasStoragePermission(app)) }
+    var scanningExternal by remember { mutableStateOf(false) }
+    val runtimeCaps = remember(app) {
+        val openCl = OpenClRuntime.detectDevice()
+        val nativeLibs = runCatching {
+            java.io.File(app.applicationInfo.nativeLibraryDir).listFiles()
+                ?.map { it.name }
+                .orEmpty()
+        }.getOrDefault(emptyList())
+        val npu = NpuRuntime.detect(extraNativeLibs = nativeLibs)
+        LlamaRuntimeCapabilities(
+            openClAvailable = openCl.openClAvailable,
+            adreno = openCl.adreno,
+            npuAvailable = npu,
+            openClNote = openCl.note,
+            npuNote = NpuRuntime.explanation(npu, EngineKind.LITERT_LM),
+        )
+    }
+
+    fun applySnapshot(snapshot: LocalModelsSnapshot) {
+        entries = snapshot.entries
+        status = snapshot.status
+        serverConfig = snapshot.server
+        wiringEnabled = snapshot.wiringEnabled
+        availableRamBytes = snapshot.availableRamBytes
+        availableStorageBytes = snapshot.availableStorageBytes
+        totalRamBytes = snapshot.totalRamBytes
+    }
+
+    fun scanExternalModels(announce: Boolean = false) {
+        if (scanningExternal) return
+        if (!LocalModelStore.hasStoragePermission(app)) {
+            hasStorageAccess = false
+            return
+        }
+        hasStorageAccess = true
+        scanningExternal = true
+        scope.launch {
+            try {
+                val found = withContext(Dispatchers.IO) { store.scanExternal() }
+                entries = withContext(Dispatchers.IO) { store.list() }
+                runCatching { applySnapshot(readSnapshot(context)) }
+                if (announce) {
+                    message = context.getString(R.string.local_models_storage_scanned, found.size)
+                }
+            } catch (t: Throwable) {
+                if (announce) {
+                    errorText = context.getString(
+                        R.string.local_models_storage_scan_error,
+                        t.message ?: t.javaClass.simpleName,
+                    )
+                }
+            } finally {
+                scanningExternal = false
+            }
+        }
+    }
+
+    fun searchHuggingFaceGguf() {
+        val query = searchQuery.trim()
+        if (query.length < 2 || directLoading) return
+        directLoading = true
+        directProgress = 0f
+        directError = null
+        scope.launch {
+            try {
+                val result = HuggingFaceCatalog.searchGguf(query) { progress ->
+                    scope.launch { directProgress = progress.coerceIn(0f, 1f) }
+                }
+                directModels = result
+                directQuery = query
+            } catch (t: Throwable) {
+                directError = t.message ?: t.javaClass.simpleName
+            } finally {
+                directLoading = false
+            }
+        }
+    }
 
     fun refreshLiveModels() {
         if (liveLoading) return
@@ -376,20 +471,64 @@ fun LocalModelsScreen(
         }
     }
 
-    fun applySnapshot(snapshot: LocalModelsSnapshot) {
-        entries = snapshot.entries
-        status = snapshot.status
-        serverConfig = snapshot.server
-        wiringEnabled = snapshot.wiringEnabled
-        availableRamBytes = snapshot.availableRamBytes
-        availableStorageBytes = snapshot.availableStorageBytes
-        totalRamBytes = snapshot.totalRamBytes
+    val storageSettingsLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult(),
+    ) {
+        val granted = LocalModelStore.hasStoragePermission(app)
+        hasStorageAccess = granted
+        if (granted) {
+            message = context.getString(R.string.local_models_storage_granted)
+            scanExternalModels(announce = true)
+        }
+    }
+    val legacyStorageLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions(),
+    ) { result ->
+        val granted = result.values.any { it } || LocalModelStore.hasStoragePermission(app)
+        hasStorageAccess = granted
+        if (granted) {
+            message = context.getString(R.string.local_models_storage_granted)
+            scanExternalModels(announce = true)
+        }
+    }
+
+    fun requestStorageAccess() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val intent = LocalModelStore.storagePermissionIntent(app)
+            if (intent != null) {
+                runCatching { storageSettingsLauncher.launch(intent) }
+                    .onFailure { errorText = it.message ?: it.javaClass.simpleName }
+            }
+        } else {
+            runCatching {
+                legacyStorageLauncher.launch(
+                    arrayOf(
+                        Manifest.permission.READ_EXTERNAL_STORAGE,
+                        Manifest.permission.WRITE_EXTERNAL_STORAGE,
+                    ),
+                )
+            }.onFailure { errorText = it.message ?: it.javaClass.simpleName }
+        }
     }
 
     LaunchedEffect(Unit) {
         while (isActive) {
             runCatching { applySnapshot(readSnapshot(context)) }
+            val granted = LocalModelStore.hasStoragePermission(app)
+            if (granted != hasStorageAccess) {
+                hasStorageAccess = granted
+                if (granted) scanExternalModels(announce = false)
+            }
             delay(1000)
+        }
+    }
+    LaunchedEffect(Unit) {
+        if (LocalModelStore.hasStoragePermission(app)) {
+            hasStorageAccess = true
+            scanningExternal = true
+            runCatching { withContext(Dispatchers.IO) { store.scanExternal() } }
+            runCatching { applySnapshot(readSnapshot(context)) }
+            scanningExternal = false
         }
     }
     LaunchedEffect(Unit) {
@@ -599,6 +738,42 @@ fun LocalModelsScreen(
         }
     }
 
+    fun loadReadyEntry(entry: LocalModelEntry) {
+        val isMoe = entry.engine == EngineKind.LLAMA_CPP && MoeDetector.isMoeModel(
+            name = "${entry.name} ${entry.family} ${entry.quant}",
+            tags = listOf(entry.family, entry.quant),
+            engine = entry.engine,
+            modelBytes = entry.sizeBytes,
+            totalRamBytes = totalRamBytes,
+        )
+        val canStream = entry.engine == EngineKind.LLAMA_CPP && MoeDetector.streamingEligible(
+            isMoe = isMoe,
+            totalRamBytes = totalRamBytes,
+            availableStorageBytes = availableStorageBytes,
+            modelBytes = entry.sizeBytes,
+        )
+        loadConfig(
+            entry,
+            entry.toLoadConfig(
+                backend = if (entry.engine == EngineKind.LLAMA_CPP || entry.engine == EngineKind.MNN) {
+                    BackendPreference.AUTO
+                } else {
+                    entry.defaultBackend
+                },
+                cacheDir = if (entry.engine == EngineKind.LITERT_LM) {
+                    java.io.File(app.cacheDir, "litertlm").apply { mkdirs() }.absolutePath
+                } else {
+                    null
+                },
+                moeStreaming = canStream,
+                isMoe = isMoe,
+                moeCacheMib = 512,
+                cacheReuse = 256,
+                cacheRamMib = 1024,
+            ),
+        )
+    }
+
     SettingsSubScreen(title = stringResource(R.string.local_models_title), onBack = onBack) {
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
@@ -666,26 +841,43 @@ fun LocalModelsScreen(
                 }
             }
 
+            if (!hasStorageAccess || scanningExternal) {
+                item {
+                    Spacer(Modifier.height(10.dp))
+                    StorageAccessCard(
+                        hasAccess = hasStorageAccess,
+                        scanning = scanningExternal,
+                        onGrant = { requestStorageAccess() },
+                    )
+                }
+            }
+
             item { Spacer(Modifier.height(11.dp)) }
 
-            // ---- SAF import
+            // ---- SAF zero-copy import + external scan
             item {
                 ImportModelCard(
                     importBusy = importBusy,
                     importProgress = importProgress,
+                    hasStorageAccess = hasStorageAccess,
+                    scanningExternal = scanningExternal,
                     onImportFile = { filePicker.launch(arrayOf("*/*")) },
                     onImportFolder = { folderPicker.launch(null) },
+                    onRescan = { scanExternalModels(announce = true) },
                 )
             }
 
             item { Spacer(Modifier.height(12.dp)) }
 
-            // ---- Search and live Hugging Face sync
+            // ---- Search, live Hugging Face sync and direct GGUF search
             item {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     OutlinedTextField(
                         value = searchQuery,
-                        onValueChange = { searchQuery = it.take(80) },
+                        onValueChange = {
+                            searchQuery = it.take(80)
+                            if (it.isBlank()) directModels = emptyList()
+                        },
                         modifier = Modifier.weight(1f),
                         singleLine = true,
                         placeholder = {
@@ -731,6 +923,42 @@ fun LocalModelsScreen(
                     )
                 }
             }
+            if (searchQuery.trim().length >= 2) {
+                item { Spacer(Modifier.height(6.dp)) }
+                item {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        PillButton(
+                            label = if (directLoading) {
+                                stringResource(
+                                    R.string.local_models_hf_searching,
+                                    (directProgress * 100).roundToInt().coerceIn(0, 100),
+                                )
+                            } else {
+                                stringResource(R.string.local_models_hf_search)
+                            },
+                            enabled = !directLoading,
+                            onClick = { searchHuggingFaceGguf() },
+                        )
+                        if (directLoading) {
+                            Spacer(Modifier.width(8.dp))
+                            CircularProgressIndicator(
+                                Modifier.size(14.dp),
+                                strokeWidth = 2.dp,
+                                color = Palette.Accent,
+                            )
+                        }
+                    }
+                }
+            } else if (searchQuery.trim().length == 1) {
+                item { Spacer(Modifier.height(4.dp)) }
+                item {
+                    Text(
+                        text = stringResource(R.string.local_models_hf_search_short),
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                        color = Palette.TextFaint,
+                    )
+                }
+            }
             item { Spacer(Modifier.height(5.dp)) }
             item {
                 val stamp = if (liveUpdatedAt > 0L) {
@@ -752,6 +980,16 @@ fun LocalModelsScreen(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
+            if (directQuery.isNotBlank() && !directLoading) {
+                item {
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = stringResource(R.string.local_models_hf_search_results, directModels.size),
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, fontFamily = Mono),
+                        color = Palette.TextDim,
+                    )
+                }
+            }
             liveError?.let { liveErr ->
                 item {
                     Spacer(Modifier.height(4.dp))
@@ -761,9 +999,18 @@ fun LocalModelsScreen(
                     )
                 }
             }
+            directError?.let { err ->
+                item {
+                    Spacer(Modifier.height(4.dp))
+                    NoticeLine(
+                        stringResource(R.string.local_models_hf_search_error, err),
+                        Palette.Pink,
+                    )
+                }
+            }
             item { Spacer(Modifier.height(8.dp)) }
 
-            // ---- Engine / source filters
+            // ---- Engine / ready filters
             item {
                 Row(
                     modifier = Modifier
@@ -792,9 +1039,9 @@ fun LocalModelsScreen(
                         onClick = { filter = "mnn" },
                     )
                     ChoicePill(
-                        label = "Imported",
-                        selected = filter == "imported",
-                        onClick = { filter = "imported" },
+                        label = stringResource(R.string.local_models_downloaded_ready),
+                        selected = filter == "ready",
+                        onClick = { filter = "ready" },
                     )
                 }
             }
@@ -804,16 +1051,25 @@ fun LocalModelsScreen(
             fun matchesQuery(text: String): Boolean =
                 query.isEmpty() || text.lowercase(Locale.ROOT).contains(query)
             fun entryMatches(entry: LocalModelEntry): Boolean = matchesQuery(
-                listOf(entry.name, entry.path, entry.engine.displayName, entry.variantLabel).joinToString(" "),
+                listOf(
+                    entry.name,
+                    entry.path,
+                    entry.engine.displayName,
+                    entry.variantLabel,
+                    entry.family,
+                    entry.quant,
+                ).joinToString(" "),
             )
             fun cardMatches(card: LocalModelCatalogEntry): Boolean = matchesQuery(
                 listOf(
+                    card.id,
                     card.name,
                     card.family,
                     card.summary,
                     card.sourceUrl,
                     card.engine.displayName,
                     card.tags.joinToString(" "),
+                    card.variants.joinToString(" ") { it.label },
                 ).joinToString(" "),
             )
             fun engineMatches(card: LocalModelCatalogEntry): Boolean = when (filter) {
@@ -822,42 +1078,35 @@ fun LocalModelsScreen(
                 "mnn" -> card.engine == EngineKind.MNN
                 else -> true
             }
-            val curatedUrls = LocalModelsCatalog.models.map { it.sourceUrl.trimEnd('/') }.toSet()
 
-            if (filter == "imported") {
-                val importedAll = entries.filter { it.isImported }
-                val imported = importedAll.filter(::entryMatches)
+            val readyEntries = entries
+                .filter { it.source == "external" || it.isImported }
+                .filter(::entryMatches)
+
+            if (filter == "ready") {
+                val readyAll = entries.filter { it.source == "external" || it.isImported }
                 when {
-                    importedAll.isEmpty() -> item {
-                        NoticeLine(stringResource(R.string.local_models_no_imported), Palette.TextDim)
+                    readyAll.isEmpty() -> item {
+                        NoticeLine(stringResource(R.string.local_models_ready_empty), Palette.TextDim)
                     }
-                    imported.isEmpty() -> item {
+                    readyEntries.isEmpty() -> item {
                         NoticeLine(stringResource(R.string.local_models_no_filter), Palette.TextDim)
                     }
                     else -> {
                         item {
-                            Text(
-                                text = stringResource(R.string.local_models_imported_section),
-                                style = MaterialTheme.typography.labelLarge,
-                                color = Palette.TextDim,
-                                modifier = Modifier.padding(bottom = 6.dp),
+                            ReadyHeader(
+                                count = readyEntries.size,
+                                scanning = scanningExternal,
+                                canScan = hasStorageAccess,
+                                onRescan = { scanExternalModels(announce = true) },
                             )
                         }
-                        items(imported.size, key = { "imported:${imported[it].id}" }) { index ->
-                            val entry = imported[index]
+                        items(readyEntries.size, key = { "ready:${readyEntries[it].id}" }) { index ->
+                            val entry = readyEntries[index]
                             ImportedModelCard(
                                 entry = entry,
                                 status = status,
-                                onLoad = {
-                                    val cfg = entry.toLoadConfig(
-                                        cacheDir = if (entry.engine == EngineKind.LITERT_LM) {
-                                            java.io.File(app.cacheDir, "litertlm").apply { mkdirs() }.absolutePath
-                                        } else {
-                                            null
-                                        },
-                                    )
-                                    loadConfig(entry, cfg)
-                                },
+                                onLoad = { loadReadyEntry(entry) },
                                 onUnload = { unloadActive() },
                                 onDelete = { pendingDelete = entry },
                             )
@@ -866,10 +1115,17 @@ fun LocalModelsScreen(
                     }
                 }
             } else {
-                val curated = LocalModelsCatalog.models.filter { engineMatches(it) && cardMatches(it) }
-                val live = liveModels.filter {
-                    engineMatches(it) && cardMatches(it) && it.sourceUrl.trimEnd('/') !in curatedUrls
+                val catalogPool = LocalModelsCatalog.models + liveModels + directModels
+                val deviceFiltered = ModelFamilyGrouping.sanitize(catalogPool).filter { card ->
+                    engineMatches(card) && cardMatches(card) &&
+                        ModelFamilyGrouping.fittingVariants(
+                            entry = card,
+                            totalRamBytes = totalRamBytes,
+                            availableStorageBytes = availableStorageBytes,
+                            includeMmproj = false,
+                        ).isNotEmpty()
                 }
+                val groups = ModelFamilyGrouping.group(deviceFiltered)
                 item {
                     Text(
                         text = stringResource(R.string.local_models_curated_title),
@@ -878,18 +1134,19 @@ fun LocalModelsScreen(
                         modifier = Modifier.padding(bottom = 6.dp),
                     )
                 }
-                if (curated.isEmpty()) {
+                if (groups.isEmpty()) {
                     item { NoticeLine(stringResource(R.string.local_models_no_filter), Palette.TextDim) }
                 } else {
-                    items(curated.size, key = { "catalog:${curated[it].id}" }) { index ->
-                        val card = curated[index]
-                        CuratedModelCard(
-                            card = card,
+                    items(groups.size, key = { "family:${groups[it].key}" }) { index ->
+                        val group = groups[index]
+                        FamilyModelCard(
+                            group = group,
                             entries = entries,
                             status = status,
                             availableRamBytes = availableRamBytes,
                             availableStorageBytes = availableStorageBytes,
                             totalRamBytes = totalRamBytes,
+                            runtimeCaps = runtimeCaps,
                             downloadProgress = { c, variant ->
                                 downloadProgress["${c.id}:${variant.id}"]
                             },
@@ -899,7 +1156,7 @@ fun LocalModelsScreen(
                             onDownload = { c, variant, includeVision ->
                                 downloadVariants(c, variant, includeVision)
                             },
-                            onLoad = { entry, c, includeVision, contextSize, backend, precision, nCpuMoe ->
+                            onLoad = { entry, c, includeVision, contextSize, backend, precision, nCpuMoe, moeStreaming, isMoe, moeCacheMib ->
                                 loadConfig(
                                     entry,
                                     entry.toLoadConfig(
@@ -908,11 +1165,17 @@ fun LocalModelsScreen(
                                         precision = precision,
                                         includeVision = includeVision,
                                         nCpuMoe = nCpuMoe,
+                                        kvCacheType = if (backend == BackendPreference.GPU || backend == BackendPreference.HYBRID) "f16" else "q8_0",
                                         cacheDir = if (c.engine == EngineKind.LITERT_LM) {
                                             java.io.File(app.cacheDir, "litertlm").apply { mkdirs() }.absolutePath
                                         } else {
                                             null
                                         },
+                                        moeStreaming = moeStreaming,
+                                        isMoe = isMoe,
+                                        moeCacheMib = moeCacheMib,
+                                        cacheReuse = 256,
+                                        cacheRamMib = 1024,
                                     ),
                                 )
                             },
@@ -923,125 +1186,22 @@ fun LocalModelsScreen(
                     }
                 }
 
-                // Live Hugging Face models that are not already covered by a curated card.
-                item { Spacer(Modifier.height(2.dp)) }
-                item {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            text = stringResource(R.string.local_models_live_title),
-                            style = MaterialTheme.typography.labelLarge,
-                            color = Palette.TextDim,
-                            modifier = Modifier.weight(1f),
-                        )
-                        Text(
-                            text = if (liveLoading) {
-                                stringResource(R.string.local_models_refreshing, (liveProgress * 100).roundToInt())
-                            } else {
-                                "${live.size}"
-                            },
-                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = Mono, fontSize = 10.sp),
-                            color = Palette.TextFaint,
-                        )
-                    }
-                    Spacer(Modifier.height(6.dp))
-                }
-                when {
-                    live.isEmpty() && liveLoading -> item {
-                        Row(
-                            modifier = Modifier.padding(vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            CircularProgressIndicator(
-                                Modifier.size(15.dp),
-                                strokeWidth = 2.dp,
-                                color = Palette.Accent,
-                            )
-                            Spacer(Modifier.width(8.dp))
-                            Text(
-                                text = stringResource(
-                                    R.string.local_models_refreshing,
-                                    (liveProgress * 100).roundToInt().coerceIn(0, 100),
-                                ),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = Palette.TextDim,
-                            )
-                        }
-                    }
-                    live.isEmpty() -> item {
-                        NoticeLine(
-                            if (liveError != null) stringResource(R.string.local_models_live_none_match)
-                            else stringResource(R.string.local_models_live_empty),
-                            Palette.TextDim,
-                        )
-                    }
-                    else -> items(live.size, key = { "live:${live[it].id}:${live[it].variants.first().id}" }) { index ->
-                        val card = live[index]
-                        CuratedModelCard(
-                            card = card,
-                            entries = entries,
-                            status = status,
-                            availableRamBytes = availableRamBytes,
-                            availableStorageBytes = availableStorageBytes,
-                            totalRamBytes = totalRamBytes,
-                            downloadProgress = { c, variant ->
-                                downloadProgress["${c.id}:${variant.id}"]
-                            },
-                            downloadError = { c, variant ->
-                                downloadErrors["${c.id}:${variant.id}"]
-                            },
-                            onDownload = { c, variant, includeVision ->
-                                downloadVariants(c, variant, includeVision)
-                            },
-                            onLoad = { entry, c, includeVision, contextSize, backend, precision, nCpuMoe ->
-                                loadConfig(
-                                    entry,
-                                    entry.toLoadConfig(
-                                        contextSize = contextSize,
-                                        backend = backend,
-                                        precision = precision,
-                                        includeVision = includeVision,
-                                        nCpuMoe = nCpuMoe,
-                                        cacheDir = if (c.engine == EngineKind.LITERT_LM) {
-                                            java.io.File(app.cacheDir, "litertlm").apply { mkdirs() }.absolutePath
-                                        } else {
-                                            null
-                                        },
-                                    ),
-                                )
-                            },
-                            onUnload = { unloadActive() },
-                            onDelete = { pendingDelete = it },
-                        )
-                        Spacer(Modifier.height(9.dp))
-                    }
-                }
-
-                val imported = entries.filter { it.isImported }.filter(::entryMatches)
-                if (filter == "all" && imported.isNotEmpty()) {
+                if (filter == "all" && readyEntries.isNotEmpty()) {
                     item { Spacer(Modifier.height(4.dp)) }
                     item {
-                        Text(
-                            text = stringResource(R.string.local_models_imported_section),
-                            style = MaterialTheme.typography.labelLarge,
-                            color = Palette.TextDim,
-                            modifier = Modifier.padding(bottom = 6.dp),
+                        ReadyHeader(
+                            count = readyEntries.size,
+                            scanning = scanningExternal,
+                            canScan = hasStorageAccess,
+                            onRescan = { scanExternalModels(announce = true) },
                         )
                     }
-                    items(imported.size, key = { "imported-all:${imported[it].id}" }) { index ->
-                        val entry = imported[index]
+                    items(readyEntries.size, key = { "ready-all:${readyEntries[it].id}" }) { index ->
+                        val entry = readyEntries[index]
                         ImportedModelCard(
                             entry = entry,
                             status = status,
-                            onLoad = {
-                                val cfg = entry.toLoadConfig(
-                                    cacheDir = if (entry.engine == EngineKind.LITERT_LM) {
-                                        java.io.File(app.cacheDir, "litertlm").apply { mkdirs() }.absolutePath
-                                    } else {
-                                        null
-                                    },
-                                )
-                                loadConfig(entry, cfg)
-                            },
+                            onLoad = { loadReadyEntry(entry) },
                             onUnload = { unloadActive() },
                             onDelete = { pendingDelete = entry },
                         )
@@ -1177,19 +1337,68 @@ private fun ActiveModelCard(
                 }
             }
             Spacer(Modifier.height(3.dp))
+            val backendText = status.backend?.takeIf { it.isNotBlank() } ?: "CPU"
+            val rssText = stringResource(
+                R.string.local_models_telemetry_rss,
+                status.rssMb.roundToInt().coerceAtLeast(0),
+            )
+            val prefillText = if (status.prefillTokensPerSec > 0.0) {
+                stringResource(
+                    R.string.local_models_telemetry_prefill,
+                    String.format(Locale.US, "%.1f", status.prefillTokensPerSec),
+                )
+            } else {
+                null
+            }
+            val decodeRate = if (status.decodeTokensPerSec > 0.0) {
+                status.decodeTokensPerSec
+            } else {
+                status.tokensPerSec
+            }
+            val decodeText = if (decodeRate > 0.0) {
+                stringResource(
+                    R.string.local_models_telemetry_decode,
+                    String.format(Locale.US, "%.1f", decodeRate),
+                )
+            } else {
+                null
+            }
+            val moeText = if (status.moeStreaming) {
+                stringResource(R.string.local_models_telemetry_moe)
+            } else {
+                null
+            }
             Text(
-                text = buildString {
-                    status.backend?.let { append("$it · ") }
-                    if (status.contextSize > 0) append("ctx ${status.contextSize} · ")
-                    append("RSS ${status.rssMb.roundToInt().coerceAtLeast(0)} MB · ")
-                    append(String.format(Locale.US, "%.1f", status.tokensPerSec.coerceAtLeast(0.0)))
-                    append(" tok/s")
-                },
+                text = buildList {
+                    if (status.contextSize > 0) add("ctx ${status.contextSize}")
+                    add(rssText)
+                    prefillText?.let(::add)
+                    decodeText?.let(::add)
+                    moeText?.let(::add)
+                }.joinToString(" · "),
                 style = MaterialTheme.typography.labelSmall.copy(fontFamily = Mono, fontSize = 10.sp),
                 color = Palette.TextDim,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
+            Spacer(Modifier.height(2.dp))
+            Text(
+                text = stringResource(R.string.local_models_telemetry_backend, backendText),
+                style = MaterialTheme.typography.labelSmall.copy(fontFamily = Mono, fontSize = 10.sp),
+                color = Palette.Accent,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+            status.backendNote?.takeIf { it.isNotBlank() }?.let { note ->
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = note,
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                    color = Palette.TextFaint,
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
             Spacer(Modifier.height(10.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Box(
@@ -1361,11 +1570,96 @@ private fun localFieldColours() = OutlinedTextFieldDefaults.colors(
 )
 
 @Composable
+private fun StorageAccessCard(
+    hasAccess: Boolean,
+    scanning: Boolean,
+    onGrant: () -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(18.dp))
+            .background(Palette.Card)
+            .padding(horizontal = 15.dp, vertical = 13.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(TermFoldIcons.FolderImport, null, tint = Palette.Accent, modifier = Modifier.size(17.dp))
+            Spacer(Modifier.width(8.dp))
+            Text(
+                text = stringResource(R.string.local_models_storage_title),
+                style = MaterialTheme.typography.bodyLarge,
+                color = Palette.Text,
+                modifier = Modifier.weight(1f),
+            )
+            if (scanning) {
+                CircularProgressIndicator(Modifier.size(15.dp), strokeWidth = 2.dp, color = Palette.Accent)
+            }
+        }
+        if (!hasAccess) {
+            Spacer(Modifier.height(5.dp))
+            Text(
+                text = stringResource(R.string.local_models_storage_body),
+                style = MaterialTheme.typography.bodySmall,
+                color = Palette.TextDim,
+            )
+            Spacer(Modifier.height(9.dp))
+            BigActionButton(
+                label = stringResource(R.string.local_models_storage_grant),
+                enabled = true,
+                primary = true,
+                modifier = Modifier.fillMaxWidth(),
+                onClick = onGrant,
+            )
+        } else if (scanning) {
+            Spacer(Modifier.height(5.dp))
+            Text(
+                text = stringResource(R.string.local_models_storage_scanning),
+                style = MaterialTheme.typography.bodySmall,
+                color = Palette.TextDim,
+            )
+        }
+    }
+}
+
+@Composable
+private fun ReadyHeader(
+    count: Int,
+    scanning: Boolean,
+    canScan: Boolean,
+    onRescan: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(bottom = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = "${stringResource(R.string.local_models_imported_section)} · $count",
+            style = MaterialTheme.typography.labelLarge,
+            color = Palette.TextDim,
+            modifier = Modifier.weight(1f),
+        )
+        if (scanning) {
+            CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp, color = Palette.Accent)
+        } else if (canScan) {
+            PillButton(
+                label = stringResource(R.string.local_models_storage_rescan),
+                onClick = onRescan,
+            )
+        }
+    }
+}
+
+@Composable
 private fun ImportModelCard(
     importBusy: Boolean,
     importProgress: Float?,
+    hasStorageAccess: Boolean,
+    scanningExternal: Boolean,
     onImportFile: () -> Unit,
     onImportFolder: () -> Unit,
+    onRescan: () -> Unit,
 ) {
     Column(
         modifier = Modifier
@@ -1389,6 +1683,14 @@ private fun ImportModelCard(
             style = MaterialTheme.typography.bodySmall,
             color = Palette.TextDim,
         )
+        if (!hasStorageAccess) {
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = stringResource(R.string.local_models_storage_required_for_external),
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                color = Palette.Yellow,
+            )
+        }
         Spacer(Modifier.height(10.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             BigActionButton(
@@ -1405,6 +1707,28 @@ private fun ImportModelCard(
                 modifier = Modifier.weight(1f),
                 onClick = onImportFolder,
             )
+        }
+        if (hasStorageAccess) {
+            Spacer(Modifier.height(8.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                PillButton(
+                    label = if (scanningExternal) {
+                        stringResource(R.string.local_models_storage_scanning)
+                    } else {
+                        stringResource(R.string.local_models_storage_rescan)
+                    },
+                    enabled = !scanningExternal,
+                    onClick = onRescan,
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = "/storage/emulated/0/AKN ForgeFactory",
+                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = Mono, fontSize = 9.sp),
+                    color = Palette.TextFaint,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
         }
         if (importBusy) {
             Spacer(Modifier.height(9.dp))
@@ -1516,68 +1840,115 @@ private fun ImportedModelCard(
 }
 
 @Composable
-private fun CuratedModelCard(
-    card: LocalModelCatalogEntry,
+private fun FamilyModelCard(
+    group: ModelFamilyGroup,
     entries: List<LocalModelEntry>,
     status: EngineStatus,
     availableRamBytes: Long,
     availableStorageBytes: Long,
     totalRamBytes: Long,
+    runtimeCaps: LlamaRuntimeCapabilities,
     downloadProgress: (LocalModelCatalogEntry, LocalModelVariant) -> Float?,
     downloadError: (LocalModelCatalogEntry, LocalModelVariant) -> String?,
     onDownload: (LocalModelCatalogEntry, LocalModelVariant, Boolean) -> Unit,
-    onLoad: (LocalModelEntry, LocalModelCatalogEntry, Boolean, Int, BackendPreference, String, Int) -> Unit,
+    onLoad: (LocalModelEntry, LocalModelCatalogEntry, Boolean, Int, BackendPreference, String, Int, Boolean, Boolean, Int) -> Unit,
     onUnload: () -> Unit,
     onDelete: (LocalModelEntry) -> Unit,
 ) {
-    var variantId by rememberSaveable(card.id) { mutableStateOf(card.variants.first().id) }
-    val variant = card.variant(variantId) ?: card.variants.first()
-    var includeVision by rememberSaveable(card.id) {
-        mutableStateOf(card.supportsVision && card.engine == EngineKind.LITERT_LM)
+    val sizeLabels = group.sizeOptions.map { it.label }.ifEmpty { listOf("Standard") }
+    var sizeLabelState by rememberSaveable(group.key) { mutableStateOf(sizeLabels.first()) }
+    val currentSize = sizeLabelState.takeIf { it in sizeLabels } ?: sizeLabels.first()
+    val sizedCards = remember(group, currentSize) {
+        ModelFamilyGrouping.cardsFor(group, currentSize, null)
     }
+    val flavorLabels = remember(sizedCards) {
+        sizedCards.map { ModelFamilyGrouping.flavorLabel(it) }.distinct().ifEmpty { listOf("Standard") }
+    }
+    var flavorLabelState by rememberSaveable(group.key) { mutableStateOf(flavorLabels.first()) }
+    val currentFlavor = flavorLabelState.takeIf { it in flavorLabels } ?: flavorLabels.first()
+    val card = remember(sizedCards, currentFlavor) {
+        sizedCards.firstOrNull { ModelFamilyGrouping.flavorLabel(it) == currentFlavor }
+            ?: sizedCards.firstOrNull()
+            ?: group.cards.first()
+    }
+
+    var backendName by rememberSaveable(group.key) { mutableStateOf("") }
+    val defaultBackend = when (card.engine) {
+        EngineKind.LITERT_LM -> card.defaultBackend
+        EngineKind.LLAMA_CPP, EngineKind.MNN -> BackendPreference.AUTO
+    }
+    val npuSupported = card.engine == EngineKind.LITERT_LM && runtimeCaps.npuAvailable
+    val rawBackend = if (backendName.isBlank()) defaultBackend else BackendPreference.fromKey(backendName)
+    val backend = when {
+        rawBackend == BackendPreference.NPU && !npuSupported -> BackendPreference.AUTO
+        card.engine != EngineKind.LLAMA_CPP && rawBackend == BackendPreference.HYBRID -> BackendPreference.GPU
+        else -> rawBackend
+    }
+
+    var includeVisionState by rememberSaveable(group.key) { mutableStateOf(group.engine == EngineKind.LITERT_LM) }
+    var variantId by rememberSaveable(group.key) { mutableStateOf("") }
+    var moeChoice by rememberSaveable(group.key) { mutableStateOf("auto") }
+    var nCpuMoe by rememberSaveable(group.key) { mutableStateOf(0) }
+    var moeCacheMib by rememberSaveable(group.key) { mutableStateOf(512) }
+    var precision by rememberSaveable(group.key) { mutableStateOf("low") }
     var contextSize by rememberSaveable(card.id) {
         mutableStateOf(card.defaultContext.coerceIn(2048, 16384))
     }
-    var backendName by rememberSaveable(card.id) { mutableStateOf(card.defaultBackend.name) }
-    val backend = BackendPreference.fromKey(backendName).let { chosen ->
-        when (card.engine) {
-            EngineKind.LLAMA_CPP -> BackendPreference.CPU
-            EngineKind.MNN -> if (chosen == BackendPreference.GPU) BackendPreference.GPU else BackendPreference.CPU
-            EngineKind.LITERT_LM -> chosen
-        }
-    }
-    var precision by rememberSaveable(card.id) { mutableStateOf("low") }
-    var nCpuMoe by rememberSaveable(card.id) { mutableStateOf(0) }
-    val hasMmprojOption = variant.mmprojFile != null
-    val totalBytes = variant.sizeBytes +
-        if (includeVision && hasMmprojOption) variant.mmprojSizeBytes else 0L
-    val preflight = remember(
-        totalBytes,
-        contextSize,
-        card.engine,
-        availableRamBytes,
-        availableStorageBytes,
+
+    val visionPossibleForCard = card.supportsVision &&
+        (card.engine == EngineKind.LITERT_LM || card.variants.any { it.mmprojFile != null })
+    val fittingVariants = remember(
+        card.id,
         totalRamBytes,
+        availableStorageBytes,
+        includeVisionState,
+        visionPossibleForCard,
     ) {
-        PreflightGuard.check(
-            PreflightRequest(
-                modelBytes = totalBytes,
-                contextSize = contextSize,
-                availableRamBytes = availableRamBytes,
-                availableStorageBytes = availableStorageBytes,
-                kvBytesPerToken = PreflightGuard.defaultKvBytesPerToken(card.engine),
-                totalRamBytes = totalRamBytes,
-            ),
+        ModelFamilyGrouping.fittingVariants(
+            entry = card,
+            totalRamBytes = totalRamBytes,
+            availableStorageBytes = availableStorageBytes,
+            includeMmproj = includeVisionState && visionPossibleForCard,
         )
     }
-    val installed = entries.firstOrNull {
-        it.curatedId == card.id && it.variantId == variant.id && it.exists()
-    }
-    val progress = downloadProgress(card, variant)
-    val error = downloadError(card, variant)
-    val loaded = installed != null && status.isLoaded && status.modelId == installed.id
-    val loading = installed != null && status.phase == "loading" && status.modelId == installed.id
-    val downloading = progress != null
+    val variant = fittingVariants.firstOrNull { it.id == variantId } ?: fittingVariants.firstOrNull()
+    val visionAvailable = card.supportsVision &&
+        (card.engine == EngineKind.LITERT_LM || variant?.mmprojFile != null)
+    val effectiveIncludeVision = includeVisionState && visionAvailable
+    val modelBytes = variant?.let {
+        ModelFamilyGrouping.sizeBytes(card, it, effectiveIncludeVision)
+    } ?: 0L
+    val isMoe = variant != null && ModelFamilyGrouping.isMoe(card, modelBytes, totalRamBytes)
+    val streamingEligible = variant != null && card.engine == EngineKind.LLAMA_CPP &&
+        ModelFamilyGrouping.isMoeStreamingEligible(
+            entry = card,
+            modelBytes = modelBytes,
+            totalRamBytes = totalRamBytes,
+            availableStorageBytes = availableStorageBytes,
+        )
+    val moeStreaming = card.engine == EngineKind.LLAMA_CPP && isMoe && streamingEligible &&
+        moeChoice != "off"
+    val estimatedRamBytes = variant?.let {
+        ModelFamilyGrouping.estimatedRamBytes(
+            entry = card,
+            variant = it,
+            includeMmproj = effectiveIncludeVision,
+            contextSize = contextSize,
+            totalRamBytes = totalRamBytes,
+            moeStreaming = moeStreaming,
+        )
+    } ?: 0L
+    val preflight = PreflightGuard.check(
+        PreflightRequest(
+            modelBytes = modelBytes,
+            contextSize = contextSize,
+            availableRamBytes = availableRamBytes,
+            availableStorageBytes = availableStorageBytes,
+            kvBytesPerToken = PreflightGuard.defaultKvBytesPerToken(card.engine),
+            totalRamBytes = totalRamBytes,
+            moeStreaming = moeStreaming,
+        ),
+    )
 
     Column(
         modifier = Modifier
@@ -1586,59 +1957,101 @@ private fun CuratedModelCard(
             .background(Palette.Card)
             .padding(horizontal = 14.dp, vertical = 13.dp),
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
+        // ---- Grouped family header
+        Row(verticalAlignment = Alignment.Top) {
             Column(Modifier.weight(1f)) {
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    EngineBadge(group.engine.apiLabel)
+                    if (sizeLabels.size == 1) {
+                        TagPill(ModelFamilyGrouping.sizeLabel(card), Palette.TextDim)
+                    }
+                    if (isMoe) {
+                        TagPill(stringResource(R.string.local_models_moe_badge), Palette.Yellow)
+                    }
+                    if (streamingEligible) {
+                        TagPill(stringResource(R.string.local_models_moe_stream_badge), Palette.Accent)
+                    }
+                }
+                Spacer(Modifier.height(4.dp))
                 Text(
-                    text = card.name,
+                    text = group.family,
                     style = MaterialTheme.typography.bodyLarge,
                     fontWeight = FontWeight.Medium,
                     color = Palette.Text,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
-                Spacer(Modifier.height(3.dp))
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    EngineBadge(card.engine.apiLabel)
-                    if (card.supportsVision && card.engine == EngineKind.LITERT_LM) {
-                        Spacer(Modifier.width(5.dp))
-                        TagPill(stringResource(R.string.local_models_vision_badge), Palette.Green)
-                    }
-                    Spacer(Modifier.width(6.dp))
+                if (card.name.trim() != group.family.trim()) {
+                    Spacer(Modifier.height(1.dp))
                     Text(
-                        text = PreflightGuard.formatBytes(totalBytes),
-                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = Mono, fontSize = 10.sp),
-                        color = Palette.TextFaint,
+                        text = card.name,
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                        color = Palette.TextDim,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
             }
-            if (card.tags.isNotEmpty()) {
-                Spacer(Modifier.width(6.dp))
-                Column(horizontalAlignment = Alignment.End) {
-                    card.tags.take(2).forEach { tag ->
-                        TagPill(
-                            tag,
-                            when (tag) {
-                                "Recommended", "Fast" -> Palette.Accent
-                                "Vision", "Screenshot debugging" -> Palette.Green
-                                "MNN" -> Palette.Purple
-                                "Flagship", "Stronger coding" -> Palette.Yellow
-                                else -> Palette.TextDim
-                            },
-                        )
-                        Spacer(Modifier.height(3.dp))
-                    }
-                }
-            }
         }
-        Spacer(Modifier.height(6.dp))
+        Spacer(Modifier.height(5.dp))
         Text(
             text = card.summary,
             style = MaterialTheme.typography.bodySmall,
             color = Palette.TextDim,
         )
+        if (card.tags.isNotEmpty()) {
+            Spacer(Modifier.height(5.dp))
+            Row(
+                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                card.tags.take(4).forEach { tag ->
+                    TagPill(
+                        tag,
+                        when (tag) {
+                            "Recommended", "Fast" -> Palette.Accent
+                            "Vision", "Screenshot debugging" -> Palette.Green
+                            "MNN" -> Palette.Purple
+                            "Flagship", "Stronger coding" -> Palette.Yellow
+                            else -> Palette.TextDim
+                        },
+                    )
+                }
+            }
+        }
 
-        if (card.variants.size > 1) {
-            Spacer(Modifier.height(9.dp))
+        // ---- Size / Flavor selectors
+        if (sizeLabels.size > 1) {
+            SelectorRow(
+                title = stringResource(R.string.local_models_size_label),
+                labels = sizeLabels,
+                selected = currentSize,
+                onSelect = { chosen ->
+                    sizeLabelState = chosen
+                    val nextCards = ModelFamilyGrouping.cardsFor(group, chosen, null)
+                    val nextFlavors = nextCards.map { ModelFamilyGrouping.flavorLabel(it) }.distinct()
+                    if (currentFlavor !in nextFlavors) {
+                        flavorLabelState = nextFlavors.firstOrNull() ?: "Standard"
+                    }
+                },
+            )
+        }
+        if (flavorLabels.size > 1) {
+            SelectorRow(
+                title = stringResource(R.string.local_models_flavor),
+                labels = flavorLabels,
+                selected = currentFlavor,
+                onSelect = { chosen -> flavorLabelState = chosen },
+            )
+        }
+
+        // ---- Quant selector (only variants that fit this device)
+        if (variant != null) {
+            Spacer(Modifier.height(7.dp))
             Text(
                 text = stringResource(R.string.local_models_variant),
                 style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp, letterSpacing = 0.8.sp),
@@ -1649,7 +2062,7 @@ private fun CuratedModelCard(
                 modifier = Modifier.horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(5.dp),
             ) {
-                card.variants.forEach { v ->
+                fittingVariants.forEach { v ->
                     val downloaded = entries.any {
                         it.curatedId == card.id && it.variantId == v.id && it.exists()
                     }
@@ -1660,28 +2073,71 @@ private fun CuratedModelCard(
                     )
                 }
             }
+        } else {
+            Spacer(Modifier.height(7.dp))
+            NoticeLine(stringResource(R.string.local_models_no_quant_fits), Palette.Yellow)
         }
 
-        if (card.supportsVision) {
+        // ---- Optional +mmproj / builtin vision checkbox
+        if (visionAvailable) {
             Spacer(Modifier.height(4.dp))
-            if (hasMmprojOption) {
+            if (card.engine == EngineKind.LITERT_LM) {
                 CheckRow(
-                    checked = includeVision,
-                    label = stringResource(R.string.local_models_vision_check),
-                    onChange = { includeVision = it },
-                )
-            } else if (card.engine == EngineKind.LITERT_LM) {
-                CheckRow(
-                    checked = includeVision,
+                    checked = effectiveIncludeVision,
                     label = stringResource(R.string.local_models_vision_builtin),
-                    onChange = { includeVision = it },
+                    onChange = { includeVisionState = it },
+                )
+            } else {
+                val projectorSize = variant?.mmprojFile?.sizeBytes ?: 0L
+                CheckRow(
+                    checked = effectiveIncludeVision,
+                    label = if (projectorSize > 0L) {
+                        stringResource(
+                            R.string.local_models_vision_check_with_size,
+                            PreflightGuard.formatBytes(projectorSize),
+                        )
+                    } else {
+                        stringResource(R.string.local_models_vision_check)
+                    },
+                    onChange = { includeVisionState = it },
                 )
             }
         }
 
-        Spacer(Modifier.height(8.dp))
+        // ---- Dynamic file size + estimated RAM + MoE streaming indicator
+        Spacer(Modifier.height(7.dp))
         Text(
-            text = stringResource(R.string.local_models_backend),
+            text = stringResource(
+                R.string.local_models_size_ram,
+                PreflightGuard.formatBytes(modelBytes),
+                PreflightGuard.formatBytes(estimatedRamBytes),
+            ),
+            style = MaterialTheme.typography.labelSmall.copy(fontFamily = Mono, fontSize = 10.sp),
+            color = Palette.TextDim,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
+        if (moeStreaming && isMoe) {
+            Spacer(Modifier.height(2.dp))
+            Text(
+                text = stringResource(R.string.local_models_moe_ram_note),
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                color = Palette.Yellow,
+            )
+        }
+        variant?.note?.takeIf { it.isNotBlank() }?.let { note ->
+            Spacer(Modifier.height(2.dp))
+            Text(
+                text = note,
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                color = Palette.TextFaint,
+            )
+        }
+
+        // ---- Hardware selector
+        Spacer(Modifier.height(9.dp))
+        Text(
+            text = stringResource(R.string.local_models_hardware),
             style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp, letterSpacing = 0.8.sp),
             color = Palette.TextFaint,
         )
@@ -1691,52 +2147,100 @@ private fun CuratedModelCard(
             horizontalArrangement = Arrangement.spacedBy(5.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            when (card.engine) {
-                EngineKind.LLAMA_CPP -> {
-                    ChoicePill(label = "CPU", selected = true, onClick = {})
-                    ChoicePill(
-                        label = "GPU (not in build)",
-                        selected = false,
-                        enabled = false,
-                        onClick = {},
-                    )
-                }
-                EngineKind.LITERT_LM -> {
-                    listOf(
-                        BackendPreference.AUTO to "Auto",
-                        BackendPreference.CPU to "CPU",
-                        BackendPreference.GPU to "GPU",
-                        BackendPreference.NPU to "NPU",
-                    ).forEach { (value, label) ->
-                        ChoicePill(
-                            label = label,
-                            selected = backend == value,
-                            onClick = { backendName = value.name },
-                        )
-                    }
-                }
-                EngineKind.MNN -> {
-                    ChoicePill(
-                        label = "CPU",
-                        selected = backend != BackendPreference.GPU,
-                        onClick = { backendName = BackendPreference.CPU.name },
-                    )
-                    ChoicePill(
-                        label = "GPU (OpenCL)",
-                        selected = backend == BackendPreference.GPU,
-                        onClick = { backendName = BackendPreference.GPU.name },
-                    )
+            ChoicePill(
+                label = stringResource(R.string.local_models_backend_auto),
+                selected = backend == BackendPreference.AUTO,
+                onClick = { backendName = BackendPreference.AUTO.name },
+            )
+            ChoicePill(
+                label = stringResource(R.string.local_models_backend_cpu),
+                selected = backend == BackendPreference.CPU,
+                onClick = { backendName = BackendPreference.CPU.name },
+            )
+            ChoicePill(
+                label = stringResource(R.string.local_models_backend_gpu),
+                selected = backend == BackendPreference.GPU,
+                onClick = { backendName = BackendPreference.GPU.name },
+            )
+            if (card.engine == EngineKind.LLAMA_CPP) {
+                ChoicePill(
+                    label = stringResource(R.string.local_models_backend_hybrid),
+                    selected = backend == BackendPreference.HYBRID,
+                    onClick = { backendName = BackendPreference.HYBRID.name },
+                )
+            }
+            ChoicePill(
+                label = stringResource(R.string.local_models_backend_npu),
+                selected = backend == BackendPreference.NPU,
+                enabled = npuSupported,
+                onClick = { backendName = BackendPreference.NPU.name },
+            )
+        }
+        val hardwareNote = when {
+            backend == BackendPreference.NPU -> runtimeCaps.npuNote.ifBlank {
+                stringResource(R.string.local_models_litert_gpu_note)
+            }
+            card.engine == EngineKind.LITERT_LM && backend == BackendPreference.GPU -> {
+                if (runtimeCaps.openClAvailable) {
+                    stringResource(R.string.local_models_litert_gpu_note)
+                } else {
+                    stringResource(R.string.local_models_litert_gpu_note) + " · " + runtimeCaps.openClNote
                 }
             }
+            card.engine == EngineKind.LITERT_LM -> stringResource(R.string.local_models_litert_cpu_note)
+            card.engine == EngineKind.MNN && (backend == BackendPreference.GPU || backend == BackendPreference.HYBRID) -> {
+                if (runtimeCaps.openClAvailable) {
+                    stringResource(R.string.local_models_mnn_gpu_note)
+                } else {
+                    stringResource(R.string.local_models_mnn_gpu_note) + " · " + runtimeCaps.openClNote
+                }
+            }
+            card.engine == EngineKind.MNN && backend == BackendPreference.AUTO ->
+                stringResource(R.string.local_models_auto_note)
+            card.engine == EngineKind.MNN -> stringResource(R.string.local_models_mnn_cpu_note)
+            backend == BackendPreference.HYBRID -> {
+                if (runtimeCaps.openClAvailable) {
+                    stringResource(R.string.local_models_hybrid_note)
+                } else {
+                    stringResource(R.string.local_models_hybrid_note) + " · " + runtimeCaps.openClNote
+                }
+            }
+            backend == BackendPreference.GPU -> {
+                if (runtimeCaps.openClAvailable) {
+                    stringResource(R.string.local_models_gpu_note)
+                } else {
+                    runtimeCaps.openClNote.ifBlank {
+                        stringResource(R.string.local_models_opencl_unavailable)
+                    }
+                }
+            }
+            backend == BackendPreference.AUTO -> {
+                if (runtimeCaps.openClAvailable) {
+                    stringResource(R.string.local_models_gpu_note)
+                } else {
+                    runtimeCaps.openClNote.ifBlank {
+                        stringResource(R.string.local_models_opencl_unavailable)
+                    }
+                }
+            }
+            else -> stringResource(R.string.local_models_cpu_note)
         }
-        if (card.engine == EngineKind.LLAMA_CPP) {
-            Spacer(Modifier.height(4.dp))
+        Spacer(Modifier.height(4.dp))
+        Text(
+            text = hardwareNote,
+            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+            color = Palette.TextFaint,
+        )
+        if (!npuSupported) {
+            Spacer(Modifier.height(2.dp))
             Text(
-                text = stringResource(R.string.local_models_gpu_unsupported),
+                text = NpuRuntime.explanation(runtimeCaps.npuAvailable, card.engine),
                 style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
                 color = Palette.TextFaint,
             )
         }
+
+        // ---- MNN precision selector
         if (card.engine == EngineKind.MNN) {
             Spacer(Modifier.height(8.dp))
             Text(
@@ -1759,29 +2263,83 @@ private fun CuratedModelCard(
                 }
             }
         }
+
+        // ---- llama.cpp MoE streaming / CPU expert / cache budget controls
         if (card.engine == EngineKind.LLAMA_CPP) {
-            Spacer(Modifier.height(7.dp))
+            if (isMoe) {
+                Spacer(Modifier.height(8.dp))
+                CheckRow(
+                    checked = moeStreaming,
+                    enabled = streamingEligible,
+                    label = stringResource(R.string.local_models_moe_streaming),
+                    onChange = { enabled ->
+                        moeChoice = if (enabled) "on" else "off"
+                    },
+                )
+                Spacer(Modifier.height(3.dp))
+                ExplainBadge(
+                    text = if (streamingEligible) {
+                        stringResource(R.string.local_models_moe_streaming_hint)
+                    } else {
+                        stringResource(R.string.local_models_moe_streaming_unavailable)
+                    },
+                    colour = if (streamingEligible) Palette.Yellow else Palette.TextFaint,
+                )
+            }
+            Spacer(Modifier.height(8.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    text = "MoE CPU experts",
+                    text = stringResource(R.string.local_models_moe_cpu_layers),
                     style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
                     color = Palette.TextFaint,
                     modifier = Modifier.weight(1f),
                 )
-                ChoicePill(
-                    label = "Off",
-                    selected = nCpuMoe == 0,
-                    onClick = { nCpuMoe = 0 },
-                )
-                Spacer(Modifier.width(5.dp))
-                ChoicePill(
-                    label = "32 layers",
-                    selected = nCpuMoe == 32,
-                    onClick = { nCpuMoe = 32 },
-                )
+                Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                    listOf(0, 16, 32).forEach { layers ->
+                        ChoicePill(
+                            label = if (layers == 0) {
+                                stringResource(R.string.local_models_moe_cpu_layers_off)
+                            } else {
+                                layers.toString()
+                            },
+                            selected = nCpuMoe == layers,
+                            onClick = { nCpuMoe = layers },
+                        )
+                    }
+                }
+            }
+            if (isMoe || moeStreaming || backend == BackendPreference.HYBRID) {
+                Spacer(Modifier.height(7.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = stringResource(R.string.local_models_moe_cache),
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                        color = Palette.TextFaint,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Text(
+                        text = stringResource(R.string.local_models_moe_cache_value, moeCacheMib),
+                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = Mono, fontSize = 10.sp),
+                        color = Palette.Accent,
+                    )
+                }
+                Spacer(Modifier.height(4.dp))
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    listOf(256, 512, 1024).forEach { mib ->
+                        ChoicePill(
+                            label = stringResource(R.string.local_models_moe_cache_value, mib),
+                            selected = moeCacheMib == mib,
+                            onClick = { moeCacheMib = mib },
+                        )
+                    }
+                }
             }
         }
 
+        // ---- Context slider
         Spacer(Modifier.height(9.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
@@ -1813,6 +2371,7 @@ private fun CuratedModelCard(
             ),
         )
 
+        // ---- Preflight indicators
         Spacer(Modifier.height(3.dp))
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -1840,9 +2399,9 @@ private fun CuratedModelCard(
             }
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
                 Icon(
-                    if (preflight.availableRamOk) TermFoldIcons.CheckCircle else TermFoldIcons.Close,
+                    if (preflight.totalRamOk) TermFoldIcons.CheckCircle else TermFoldIcons.Close,
                     null,
-                    tint = if (preflight.availableRamOk) Palette.Green else Palette.Pink,
+                    tint = if (preflight.totalRamOk) Palette.Green else Palette.Pink,
                     modifier = Modifier.size(13.dp),
                 )
                 Spacer(Modifier.width(4.dp))
@@ -1853,7 +2412,7 @@ private fun CuratedModelCard(
                             PreflightGuard.formatBytes(availableRamBytes),
                         ),
                     style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                    color = if (preflight.availableRamOk) Palette.TextDim else Palette.Pink,
+                    color = if (preflight.totalRamOk) Palette.TextDim else Palette.Pink,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -1867,6 +2426,26 @@ private fun CuratedModelCard(
                 color = if (preflight.canLoad) Palette.Yellow else Palette.Pink,
             )
         }
+
+        if (variant == null) {
+            Spacer(Modifier.height(4.dp))
+            NoticeLine(stringResource(R.string.local_models_no_quant_fits), Palette.Yellow)
+            return@Column
+        }
+
+        val installed = entries.firstOrNull {
+            it.curatedId == card.id && it.variantId == variant.id && it.exists()
+        }
+        val visionNeedsProjector = effectiveIncludeVision &&
+            card.engine == EngineKind.LLAMA_CPP &&
+            variant.mmprojFile != null &&
+            installed?.mmprojPath.isNullOrBlank()
+        val needsVisionDownload = installed != null && visionNeedsProjector
+        val progressValue = downloadProgress(card, variant)
+        val error = downloadError(card, variant)
+        val loaded = installed != null && status.isLoaded && status.modelId == installed.id
+        val loading = installed != null && status.phase == "loading" && status.modelId == installed.id
+        val downloading = progressValue != null
 
         if (error != null) {
             Spacer(Modifier.height(5.dp))
@@ -1885,20 +2464,24 @@ private fun CuratedModelCard(
                 Text(
                     text = stringResource(
                         R.string.local_models_downloading,
-                        (((progress ?: 0f) * 100).roundToInt()).coerceIn(0, 100),
+                        (((progressValue ?: 0f) * 100).roundToInt()).coerceIn(0, 100),
                     ),
                     style = MaterialTheme.typography.labelSmall.copy(fontFamily = Mono, fontSize = 10.sp),
                     color = Palette.TextDim,
                     modifier = Modifier.weight(1f),
                 )
             }
-        } else if (installed == null) {
+        } else if (installed == null || needsVisionDownload) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 BigActionButton(
-                    label = stringResource(R.string.local_models_download),
+                    label = if (needsVisionDownload) {
+                        stringResource(R.string.local_models_download_mmproj)
+                    } else {
+                        stringResource(R.string.local_models_download)
+                    },
                     enabled = preflight.canDownload,
                     primary = true,
-                    onClick = { onDownload(card, variant, includeVision) },
+                    onClick = { onDownload(card, variant, effectiveIncludeVision) },
                 )
                 if (!preflight.canDownload) {
                     Text(
@@ -1946,7 +2529,18 @@ private fun CuratedModelCard(
                         enabled = !loading && preflight.canLoad,
                         primary = true,
                         onClick = {
-                            onLoad(installed, card, includeVision, contextSize, backend, precision, nCpuMoe)
+                            onLoad(
+                                installed,
+                                card,
+                                effectiveIncludeVision,
+                                contextSize,
+                                backend,
+                                precision,
+                                nCpuMoe,
+                                moeStreaming,
+                                isMoe,
+                                moeCacheMib,
+                            )
                         },
                     )
                     if (!preflight.canLoad && !loading) {
@@ -1979,11 +2573,98 @@ private fun CuratedModelCard(
                     color = Palette.TextFaint,
                 )
             }
-            if (loaded && installed != null) {
-                // Model file is complete; settings changes apply on the next load.
+            if (loaded) {
+                val liveBackend = status.backend?.takeIf { it.isNotBlank() } ?: "CPU"
+                val prefillText = if (status.prefillTokensPerSec > 0.0) {
+                    stringResource(
+                        R.string.local_models_telemetry_prefill,
+                        String.format(Locale.US, "%.1f", status.prefillTokensPerSec),
+                    )
+                } else {
+                    null
+                }
+                val decodeRate = if (status.decodeTokensPerSec > 0.0) {
+                    status.decodeTokensPerSec
+                } else {
+                    status.tokensPerSec
+                }
+                val decodeText = if (decodeRate > 0.0) {
+                    stringResource(
+                        R.string.local_models_telemetry_decode,
+                        String.format(Locale.US, "%.1f", decodeRate),
+                    )
+                } else {
+                    null
+                }
+                val rssText = stringResource(
+                    R.string.local_models_telemetry_rss,
+                    status.rssMb.roundToInt().coerceAtLeast(0),
+                )
+                val moeText = if (status.moeStreaming) {
+                    stringResource(R.string.local_models_moe_streaming)
+                } else {
+                    null
+                }
+                Spacer(Modifier.height(5.dp))
+                Text(
+                    text = listOfNotNull(
+                        stringResource(R.string.local_models_telemetry_backend, liveBackend),
+                        prefillText,
+                        decodeText,
+                        rssText,
+                        moeText,
+                    ).joinToString(" · "),
+                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = Mono, fontSize = 10.sp),
+                    color = Palette.Accent,
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
         }
     }
+}
+
+@Composable
+private fun SelectorRow(
+    title: String,
+    labels: List<String>,
+    selected: String,
+    onSelect: (String) -> Unit,
+) {
+    Spacer(Modifier.height(7.dp))
+    Text(
+        text = title,
+        style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp, letterSpacing = 0.8.sp),
+        color = Palette.TextFaint,
+    )
+    Spacer(Modifier.height(4.dp))
+    Row(
+        modifier = Modifier.horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        labels.forEach { label ->
+            ChoicePill(
+                label = label,
+                selected = label == selected,
+                onClick = { onSelect(label) },
+            )
+        }
+    }
+}
+
+@Composable
+private fun ExplainBadge(text: String, colour: Color = Palette.TextDim) {
+    Text(
+        text = text,
+        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+        color = colour,
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(9.dp))
+            .background(colour.copy(alpha = 0.10f))
+            .padding(horizontal = 8.dp, vertical = 5.dp),
+    )
 }
 
 @Composable
@@ -2057,13 +2738,14 @@ private fun ChoicePill(
 private fun CheckRow(
     checked: Boolean,
     label: String,
+    enabled: Boolean = true,
     onChange: (Boolean) -> Unit,
 ) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(8.dp))
-            .clickable { onChange(!checked) }
+            .clickable(enabled = enabled) { onChange(!checked) }
             .padding(vertical = 5.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -2071,15 +2753,15 @@ private fun CheckRow(
             modifier = Modifier
                 .size(17.dp)
                 .clip(RoundedCornerShape(5.dp))
-                .background(if (checked) Palette.Accent else Palette.Field)
+                .background(if (checked && enabled) Palette.Accent else Palette.Field)
                 .border(
                     1.dp,
-                    if (checked) Palette.Accent else Palette.Border,
+                    if (checked && enabled) Palette.Accent else Palette.Border,
                     RoundedCornerShape(5.dp),
                 ),
             contentAlignment = Alignment.Center,
         ) {
-            if (checked) {
+            if (checked && enabled) {
                 Icon(TermFoldIcons.Check, null, tint = Palette.OnAccent, modifier = Modifier.size(12.dp))
             }
         }
@@ -2087,7 +2769,7 @@ private fun CheckRow(
         Text(
             text = label,
             style = MaterialTheme.typography.bodySmall,
-            color = Palette.TextDim,
+            color = if (enabled) Palette.TextDim else Palette.TextFaint,
         )
     }
 }

@@ -11,8 +11,12 @@ for tool in groupadd useradd; do
   fi
   ln -sf "/usr/local/lib/termfold/shadow-lite/$tool" "/usr/sbin/$tool"
 done
+target_pkg=${1:-}
+target_bin=${2:-}
+target_mode=${3:-}
 local_file=${4:-}
 image_id=${5:-}
+minimal=${7:-0}
 deps=()
 if [ "$3" = desktop ]; then
   deps=(tigervnc-standalone-server xauth x11-utils openbox dbus-x11 fonts-dejavu-core libgl1-mesa-dri libxkbcommon-x11-0 libgtk-3-0t64 libasound2t64 libgbm1 libnss3 libxss1 libxtst6)
@@ -21,8 +25,20 @@ if [ -n "$image_id" ]; then
   [[ "$image_id" =~ ^[a-f0-9-]{36}$ && "$6" =~ ^[0-9]+$ ]] || exit 1
   deps+=(squashfs-tools)
 fi
+install_recommends_flag() {
+  # Graphical Debian apps need their recommended runtime/plugin packages (for example
+  # GStreamer codecs, GTK input methods and desktop integrations). Keep Recommends enabled
+  # unless the user explicitly opts into a minimal install or this is a terminal-only tool.
+  if [ "$target_mode" = desktop ] && [ "$minimal" != 1 ]; then
+    printf '%s\n' --install-recommends
+  else
+    printf '%s\n' --no-install-recommends
+  fi
+}
 install_packages() {
-  local -a cmd=(apt-get -o APT::Status-Fd=1 -y --no-install-recommends --no-remove -o Dpkg::Options::=--force-confold install)
+  local recommends
+  recommends=$(install_recommends_flag)
+  local -a cmd=(apt-get -o APT::Status-Fd=1 -y "$recommends" --no-remove -o Dpkg::Options::=--force-confold install)
   local rc
   "${cmd[@]}" "$@" && return 0
   rc=$?
@@ -53,8 +69,9 @@ else
     deps=("$local_file" "${deps[@]}")
   fi
   if [ "${#deps[@]}" -gt 0 ]; then
+    simulate_recommends="$(install_recommends_flag)"
     if ! compgen -G '/var/lib/apt/lists/*_Packages*' >/dev/null &&
-       ! apt-get -s --no-install-recommends --no-remove install "${deps[@]}" >/dev/null 2>&1; then
+       ! apt-get -s "$simulate_recommends" --no-remove install "${deps[@]}" >/dev/null 2>&1; then
       apt-get -o Acquire::Retries=2 update
     fi
     install_packages "${deps[@]}"

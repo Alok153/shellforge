@@ -27,10 +27,12 @@ internal fun parseDesktop(text: String): DesktopEntry? {
     return DesktopEntry(fields["Name"]?.take(60) ?: path.substringAfterLast('/'), path, fields["Icon"].orEmpty())
 }
 
-// Detect the runtime from its installed layout. Never execute a launcher to inspect it.
+// Detect the runtime from Chromium runtime files that Electron/Chromium bundles. Never
+// execute a launcher to inspect it. Native GTK/wxWidgets apps (for example Audacity) can
+// ship crashpad helpers or chrome-sandbox-like helpers without being Electron apps, so only
+// the runtime payload files count; an explicit per-app compatibility toggle still overrides.
 private val electronMarkers = listOf(
-    "resources/app.asar", "resources/default_app.asar", "resources/app/package.json",
-    "chrome-sandbox", "chrome_crashpad_handler", "browser_crashpad_handler"
+    "libffmpeg.so", "resources.pak", "chrome_100_percent.pak"
 )
 
 private val electronSuffixes = electronMarkers.map { "/$it" }

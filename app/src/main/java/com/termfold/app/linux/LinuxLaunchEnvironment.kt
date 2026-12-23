@@ -81,6 +81,9 @@ internal object LinuxLaunchEnvironment {
         val log = logPath(app)
         val values = linkedMapOf(
             "DISPLAY" to ":$display",
+            // PRoot/Android has no usable host Mesa driver: software Mesa is required either for
+            // VirGL's virpipe transport or for the llvmpipe fallback.
+            "LIBGL_ALWAYS_SOFTWARE" to "1",
             "XAUTHORITY" to auth,
             "XDG_SESSION_TYPE" to "x11",
             "XDG_RUNTIME_DIR" to RUNTIME_DIR,

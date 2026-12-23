@@ -3,7 +3,10 @@ package com.termfold.app.llm.nativebridge
 /**
  * JNI entry points into the bundled MIT-licensed llama.cpp (`libllama.so`) through
  * `libshellforge_llama_jni.so`. Both ARM64 libraries are linked with 16 KB ELF segment
- * alignment. The native symbols are tied to this exact package/class name, so R8 keeps it.
+ * alignment, and libllama.so statically embeds the OpenCL backend with Adreno kernels plus
+ * a patched Khronos ICD loader probing Android vendor OpenCL paths.
+ *
+ * The native symbols are tied to this exact package/class name, so R8 keeps it.
  */
 internal object LlamaBridge {
 
@@ -24,6 +27,13 @@ internal object LlamaBridge {
         kvTypeK: Int,
         kvTypeV: Int,
         flashAttn: Int,
+        moeStreaming: Boolean,
+        moeCacheBytes: Long,
+        moeCacheCpuShare: Float,
+        openClRequested: Boolean,
+        moeTensorPattern: String?,
+        cacheReuse: Int,
+        cacheRamMib: Int,
     ): Long
 
     external fun nativeUnload(handle: Long)
@@ -55,4 +65,21 @@ internal object LlamaBridge {
     external fun nativeLastError(handle: Long): String
 
     external fun nativeContextSize(handle: Long): Int
+
+    /** Live resolved runtime backend, e.g. "Adreno OpenCL" or "CPU" after fallback. */
+    external fun nativeBackendLabel(handle: Long): String
+
+    /** Human-readable OpenCL/fallback details, blank when plain CPU was requested. */
+    external fun nativeBackendNote(handle: Long): String
+
+    external fun nativeResolvedGpuLayers(handle: Long): Int
+
+    /** Telemetry for the last/current turn. */
+    external fun nativePromptTokens(handle: Long): Int
+
+    external fun nativeGeneratedTokens(handle: Long): Int
+
+    external fun nativePrefillSeconds(handle: Long): Double
+
+    external fun nativeDecodeSeconds(handle: Long): Double
 }
