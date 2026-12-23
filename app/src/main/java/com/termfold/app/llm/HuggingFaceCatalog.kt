@@ -487,6 +487,7 @@ object HuggingFaceCatalog {
                     add("Uncensored")
                 }
             },
+            isMoe = isMoe,
         )
     }
 

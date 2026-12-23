@@ -25,6 +25,8 @@ class ModelFamilyGroupingTest {
         tags: List<String> = emptyList(),
         sourceUrl: String = "https://huggingface.co/test/$id",
         supportsVision: Boolean = false,
+        isMoe: Boolean = false,
+        expertCount: Int = 0,
     ) = LocalModelCatalogEntry(
         id = id,
         name = name,
@@ -37,6 +39,8 @@ class ModelFamilyGroupingTest {
         license = "Apache-2.0",
         sourceUrl = sourceUrl,
         tags = tags,
+        isMoe = isMoe,
+        expertCount = expertCount,
     )
 
     @Test
@@ -144,6 +148,63 @@ class ModelFamilyGroupingTest {
         // Unknown flavor falls back to the selected size instead of hiding everything.
         val fallback = ModelFamilyGrouping.cardsFor(group, "8B", "Nonexistent")
         assertEquals(listOf("q3"), fallback.map { it.id })
+    }
+
+    @Test
+    fun `dense models are never MoE while genuine sparse MoE is detected`() {
+        val totalRam = 12L * 1024 * 1024 * 1024
+        val largeBytes = 14L * 1024 * 1024 * 1024
+        val storage = 128L * 1024 * 1024 * 1024
+        val dense = listOf(
+            card("deepseek-r1-1.5b", "DeepSeek-R1-Distill-Qwen 1.5B GGUF", family = "DeepSeek R1"),
+            card("gemma-3-1b", "Gemma 3 1B GGUF", family = "Gemma 3"),
+            card("gemma-4-e2b", "Gemma 4 E2B GGUF + mmproj", family = "Gemma 4"),
+            card("devstral-24b", "Devstral Small 24B GGUF + mmproj", family = "Devstral", size = largeBytes),
+        )
+        dense.forEach { entry ->
+            assertFalse("${entry.name} must not be MoE", ModelFamilyGrouping.isMoe(entry, largeBytes, totalRam))
+            assertFalse(
+                "${entry.name} must not be streaming eligible",
+                ModelFamilyGrouping.isMoeStreamingEligible(entry, largeBytes, totalRam, storage),
+            )
+        }
+
+        val sparse = listOf(
+            card("qwen3-30b-a3b", "Qwen3 30B-A3B GGUF (MoE)", family = "Qwen3"),
+            card("qwen35-35b-a3b", "Qwen3.5 35B-A3B GGUF", family = "Qwen3.5"),
+            card("mixtral-8x7b", "Mixtral 8x7B Instruct", family = "Mixtral"),
+            card("deepseek-v2", "DeepSeek-V2-Lite MoE", family = "DeepSeek V2"),
+            card("deepseek-v3", "DeepSeek-V3 MoE", family = "DeepSeek V3"),
+        )
+        sparse.forEach { entry ->
+            assertTrue("${entry.name} must be MoE", ModelFamilyGrouping.isMoe(entry, largeBytes, totalRam))
+        }
+        assertTrue(ModelFamilyGrouping.isMoe(card("meta", "Plain 1B", isMoe = true), largeBytes, totalRam))
+        assertTrue(ModelFamilyGrouping.isMoe(card("experts", "Plain 1B", expertCount = 8), largeBytes, totalRam))
+        assertFalse(ModelFamilyGrouping.isMoe(card("one-expert", "Plain 1B", expertCount = 1), largeBytes, totalRam))
+
+        // Real curated catalog rows: dense distills / Gemma / Devstral stay clean; sparse MoE rows light up.
+        val catalog = LocalModelsCatalog.models
+        val denseCatalogNames = listOf(
+            "DeepSeek-R1-Distill-Qwen 1.5B GGUF",
+            "Gemma 3 1B GGUF",
+            "Gemma 4 E2B GGUF + mmproj",
+            "Devstral Small 24B GGUF + mmproj",
+        )
+        denseCatalogNames.forEach { name ->
+            val entry = catalog.first { it.name == name }
+            assertFalse(name, ModelFamilyGrouping.isMoe(entry, entry.variants.first().sizeBytes, totalRam))
+        }
+        val sparseCatalogNames = listOf(
+            "Qwen3 30B A3B GGUF (MoE)",
+            "Qwen3 Coder 30B A3B GGUF (MoE)",
+            "Qwen3 30B A3B Abliterated GGUF (MoE)",
+            "Qwen3 Coder 30B A3B Abliterated GGUF (MoE)",
+        )
+        sparseCatalogNames.forEach { name ->
+            val entry = catalog.first { it.name == name }
+            assertTrue(name, ModelFamilyGrouping.isMoe(entry, entry.variants.first().sizeBytes, totalRam))
+        }
     }
 
     @Test

@@ -157,6 +157,8 @@ object ModelFamilyGrouping {
         engine = entry.engine,
         modelBytes = modelBytes,
         totalRamBytes = totalRamBytes,
+        metadataMoe = entry.isMoe,
+        expertCount = entry.expertCount,
     )
 
     fun isMoeStreamingEligible(

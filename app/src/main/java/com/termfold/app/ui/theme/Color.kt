@@ -17,6 +17,16 @@ class AppPalette(theme: ShellTheme.Theme) {
     private val black = theme.id == "amoled"
     val Card = if (black) Bg else tone(.045f)
     val CardPressed = tone(.14f)
+    /** Elevated surface for Local Models + top hub cards (v2.9.1). */
+    val CardElevated = when {
+        black -> Color(0xFF14161A)
+        theme.light -> tone(.03f)
+        else -> Color(0xFF1A1D23)
+    }
+    /** Crisp 1dp outline for elevated cards on dark/AMOLED themes. */
+    val CardBorder = if (theme.light) tone(.16f) else Color(0xFF2B303A)
+    /** Subtle orange highlight for the active/loaded card. */
+    val CardActiveBorder = Color(0xFFFF6B1A).copy(alpha = 0.72f)
     val NavBg = Bg
     val Field = if (black) Bg else tone(.08f)
     val Border = tone(.26f)

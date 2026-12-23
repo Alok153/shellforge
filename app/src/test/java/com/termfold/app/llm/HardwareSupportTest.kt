@@ -71,19 +71,34 @@ class HardwareSupportTest {
         assertTrue(MoeDetector.looksLikeMoe("Qwen3 30B-A3B"))
         assertTrue(MoeDetector.looksLikeMoe("Qwen3 30B A3B"))
         assertTrue(MoeDetector.looksLikeMoe("Qwen3 Coder 30B-A3B Abliterated"))
+        assertTrue(MoeDetector.looksLikeMoe("Qwen3.5 35B-A3B"))
         assertTrue(MoeDetector.looksLikeMoe("Mixtral 8x7B"))
+        assertTrue(MoeDetector.looksLikeMoe("DeepSeek-V2-Lite MoE"))
+        assertTrue(MoeDetector.looksLikeMoe("DeepSeek-V3 MoE"))
         assertTrue(MoeDetector.looksLikeMoe("some-model", tags = listOf("MoE")))
         assertTrue(MoeDetector.looksLikeMoe("some-model", architecture = "qwen3moe"))
         assertFalse(MoeDetector.looksLikeMoe("Qwen2.5 Coder 7B"))
         assertFalse(MoeDetector.looksLikeMoe("Llama 3.3 70B"))
+        assertFalse(MoeDetector.looksLikeMoe("DeepSeek-R1-Distill-Qwen 1.5B"))
+        assertFalse(MoeDetector.looksLikeMoe("Gemma 3 1B"))
+        assertFalse(MoeDetector.looksLikeMoe("Gemma 4 E2B"))
+        assertFalse(MoeDetector.looksLikeMoe("Devstral Small 24B"))
 
         val total = 12L * 1024 * 1024 * 1024
         assertTrue(MoeDetector.isLargeGguf((total * 0.61).toLong(), total))
         assertFalse(MoeDetector.isLargeGguf((total * 0.60).toLong(), total))
         assertFalse(MoeDetector.isLargeGguf(20L * 1024 * 1024 * 1024, total, EngineKind.MNN))
         assertTrue(MoeDetector.isMoeModel("Qwen3 30B-A3B", modelBytes = 18L * 1024 * 1024 * 1024, totalRamBytes = total))
-        assertTrue(MoeDetector.isMoeModel("Plain 70B", modelBytes = 8L * 1024 * 1024 * 1024, totalRamBytes = total))
+        assertTrue(MoeDetector.isMoeModel("Qwen3.5 35B-A3B", modelBytes = 20L * 1024 * 1024 * 1024, totalRamBytes = total))
+        // Dense large models must never be mistaken for MoE just because of file/RAM size.
+        assertFalse(MoeDetector.isMoeModel("Plain 70B", modelBytes = 8L * 1024 * 1024 * 1024, totalRamBytes = total))
+        assertFalse(MoeDetector.isMoeModel("Devstral Small 24B GGUF + mmproj", modelBytes = 14L * 1024 * 1024 * 1024, totalRamBytes = total))
+        assertFalse(MoeDetector.isMoeModel("DeepSeek-R1-Distill-Qwen 1.5B GGUF", modelBytes = 1L * 1024 * 1024 * 1024, totalRamBytes = total))
+        assertFalse(MoeDetector.isMoeModel("Gemma 3 1B GGUF", modelBytes = 1L * 1024 * 1024 * 1024, totalRamBytes = total))
+        assertFalse(MoeDetector.isMoeModel("Gemma 4 E2B GGUF + mmproj", modelBytes = 3L * 1024 * 1024 * 1024, totalRamBytes = total))
         assertTrue(MoeDetector.isMoeModel("Any", metadataMoe = true))
+        assertTrue(MoeDetector.isMoeModel("Any", expertCount = 8))
+        assertFalse(MoeDetector.isMoeModel("Any", expertCount = 1))
         assertTrue(MoeDetector.isMoeModel("Qwen3 30B-A3B", engine = EngineKind.MNN))
     }
 
@@ -111,6 +126,28 @@ class HardwareSupportTest {
                 assertFalse(MoeDetector.ggufFileLooksLikeMoe(plain))
             } finally {
                 plain.delete()
+            }
+            val denseMeta = File.createTempFile("dense-expert-scan-", ".gguf")
+            try {
+                denseMeta.writeBytes(
+                    "expert_count".toByteArray() + byteArrayOf(4, 0, 0, 0, 1, 0, 0, 0),
+                )
+                assertFalse(MoeDetector.ggufFileLooksLikeMoe(denseMeta))
+                denseMeta.writeBytes("expert_count=1".toByteArray())
+                assertFalse(MoeDetector.ggufFileLooksLikeMoe(denseMeta))
+            } finally {
+                denseMeta.delete()
+            }
+            val sparseMeta = File.createTempFile("sparse-expert-scan-", ".gguf")
+            try {
+                sparseMeta.writeBytes(
+                    "expert_count".toByteArray() + byteArrayOf(4, 0, 0, 0, 8, 0, 0, 0),
+                )
+                assertTrue(MoeDetector.ggufFileLooksLikeMoe(sparseMeta))
+                sparseMeta.writeBytes("expert_count = 8".toByteArray())
+                assertTrue(MoeDetector.ggufFileLooksLikeMoe(sparseMeta))
+            } finally {
+                sparseMeta.delete()
             }
         } finally {
             file.delete()

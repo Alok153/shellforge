@@ -882,8 +882,8 @@
     <string name="local_models_preflight_ram">Available RAM</string>
     <string name="local_models_backend">Backend</string>
     <string name="local_models_context">Context</string>
-    <string name="local_models_download">Download to AKN ForgeFactory</string>
-    <string name="local_models_load">Load into memory</string>
+    <string name="local_models_download">Download</string>
+    <string name="local_models_load">Load</string>
     <string name="local_models_load_anyway">Load anyway</string>
     <string name="local_models_loaded">Loaded</string>
     <string name="local_models_downloading">Downloading %1$d%%</string>
@@ -942,7 +942,7 @@
     <string name="local_models_moe_streaming_unavailable">MoE Disk Streaming needs at least 12 GB total RAM and free storage for the full model plus 128 MB headroom.</string>
     <string name="local_models_size_label">Size</string>
     <string name="local_models_vision_check_with_size">+mmproj (screenshot vision, %1$s)</string>
-    <string name="local_models_download_mmproj">Download +mmproj projector</string>
+    <string name="local_models_download_mmproj">Download +mmproj</string>
     <string name="local_models_moe_cache">MoE cache</string>
     <string name="local_models_moe_cache_value">%1$d MB</string>
     <string name="local_models_mnn_gpu_note">MNN OpenCL backend with automatic CPU fallback</string>
@@ -971,4 +971,19 @@
     <string name="local_models_telemetry_backend">Live backend: %1$s</string>
     <string name="local_models_telemetry_rss">:local_llm RSS %1$d MB</string>
     <string name="local_models_telemetry_moe">MoE Disk Streaming</string>
+
+    <!-- v2.9.1 compact Local Models cards + runtime tuning -->
+    <string name="local_models_use_turn_on">Turn on</string>
+    <string name="local_models_card_meta">%1$s · %2$s · %3$s · ~%4$s RAM</string>
+    <string name="local_models_card_mmproj_size">+mmproj %1$s</string>
+    <string name="local_models_card_vision_builtin">Vision (builtin)</string>
+    <string name="local_models_cap_vision">Vision</string>
+    <string name="local_models_status_ready">Ready to load</string>
+    <string name="local_models_status_not_downloaded">Not downloaded</string>
+    <string name="local_models_tune_cd">Runtime tuning</string>
+    <string name="local_models_backend_short_auto">Auto</string>
+    <string name="local_models_backend_short_cpu">CPU</string>
+    <string name="local_models_backend_short_gpu">GPU</string>
+    <string name="local_models_backend_short_hybrid">Hybrid</string>
+    <string name="local_models_backend_short_npu">NPU</string>
 </resources>

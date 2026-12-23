@@ -146,7 +146,7 @@ object MoeDetector {
     const val STREAMING_STORAGE_HEADROOM_BYTES = 128L * 1024 * 1024
 
     private val namePattern = Regex(
-        """(?i)(?:\bA\d+(?:\.\d+)?B\b|\bMoE\b|\bmixtral\b|\bdeepseek[-_ ]?r1\b|\bgpt[-_ ]?oss\b|\bqwen3[-_ ]?next\b|\bmoe[-_ ])""",
+        """(?i)(?:\bA\d+(?:\.\d+)?B\b|\bMoE\b|\bmixtral\b|\bdeepseek[-_ ]?(?:v2|v3)\b|\bgpt[-_ ]?oss\b|\bqwen3[-_ ]?next\b|\bmoe[-_ ])""",
     )
 
     private val archHints = setOf(
@@ -168,7 +168,10 @@ object MoeDetector {
         return tags.any { it.equals("moe", ignoreCase = true) || it.contains("a3b", ignoreCase = true) }
     }
 
-    /** A GGUF larger than 60% of physical RAM is treated as a streaming MoE candidate. */
+    /**
+     * Legacy size heuristic retained for diagnostics only. A large GGUF is not evidence that a
+     * model is sparse MoE: dense 24B/70B models must never receive MoE/streaming controls.
+     */
     fun isLargeGguf(
         modelBytes: Long,
         totalRamBytes: Long,
@@ -178,6 +181,7 @@ object MoeDetector {
         totalRamBytes > 0L &&
         modelBytes > (totalRamBytes * LARGE_GGUF_TOTAL_RAM_FRACTION).toLong()
 
+    /** Strict genuine-MoE predicate: explicit metadata, expert_count > 1, or sparse MoE names. */
     fun isMoeModel(
         name: String,
         tags: Collection<String> = emptyList(),
@@ -186,9 +190,10 @@ object MoeDetector {
         modelBytes: Long = 0L,
         totalRamBytes: Long = 0L,
         metadataMoe: Boolean = false,
+        expertCount: Int = 0,
     ): Boolean = metadataMoe ||
-        looksLikeMoe(name, tags, architecture) ||
-        isLargeGguf(modelBytes, totalRamBytes, engine)
+        expertCount > 1 ||
+        looksLikeMoe(name, tags, architecture)
 
     /**
      * Sparse MoE disk streaming needs a >= 12 GB device and enough free storage for the full
@@ -224,12 +229,39 @@ object MoeDetector {
             }
             if (read <= 0) return@runCatching false
             val text = String(buffer, 0, read, Charsets.ISO_8859_1).lowercase(Locale.US)
-            val keys = listOf(
-                "expert_count", "expert_used_count", "expert_shared_count", "moe_",
+            val archKeys = listOf(
                 "qwen3moe", "qwen2moe", "deepseek2", "deepseek3", "mixtral", "olmoe",
                 "gpt-oss", "gemma4moe", "phimoe", "granitemoe", "dbrx",
+                "expert_used_count", "expert_shared_count", "moe_",
             )
-            keys.any { text.contains(it) }
+            if (archKeys.any { text.contains(it) }) return@runCatching true
+            fun leInt(offset: Int): Int =
+                (buffer[offset].toInt() and 0xFF) or
+                    ((buffer[offset + 1].toInt() and 0xFF) shl 8) or
+                    ((buffer[offset + 2].toInt() and 0xFF) shl 16) or
+                    ((buffer[offset + 3].toInt() and 0xFF) shl 24)
+            // "expert_count" alone is not enough: dense models may carry expert_count = 1.
+            // Parse both textual metadata and native GGUF binary (uint32 type + uint32 value)
+            // following the key, and only treat counts greater than 1 as genuine sparse MoE.
+            val key = "expert_count"
+            var idx = text.indexOf(key)
+            while (idx >= 0) {
+                val after = idx + key.length
+                val rest = text.substring(after, minOf(text.length, after + 32))
+                Regex("""^[^0-9]{0,12}(\d+)""").find(rest)?.let { match ->
+                    val count = match.groupValues[1].toIntOrNull()
+                    if (count != null && count > 1) return@runCatching true
+                }
+                if (after + 8 <= read) {
+                    val valueType = leInt(after)
+                    val value = leInt(after + 4)
+                    if ((valueType == 4 || valueType == 5) && value > 1) {
+                        return@runCatching true
+                    }
+                }
+                idx = text.indexOf(key, after)
+            }
+            false
         }.getOrDefault(false)
     }
 }

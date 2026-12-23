@@ -37,6 +37,10 @@ data class LocalModelCatalogEntry(
     val license: String,
     val sourceUrl: String,
     val tags: List<String> = emptyList(),
+    /** Explicit genuine MoE metadata from GGUF/Hugging Face/catalog adapters. */
+    val isMoe: Boolean = false,
+    /** Number of routed experts when known; >1 marks a genuine sparse MoE model. */
+    val expertCount: Int = 0,
 ) {
     fun variant(id: String?): LocalModelVariant? = variants.firstOrNull { it.id == id } ?: variants.firstOrNull()
 }
