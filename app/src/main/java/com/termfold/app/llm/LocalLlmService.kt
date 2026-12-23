@@ -50,10 +50,10 @@ class LocalLlmService : Service() {
     private var pendingConfig: LoadConfig? = null
 
     @Volatile
-    private var lastError: String? = null
+    private var lastError: LocalLlmError? = null
 
     @Volatile
-    private var serverError: String? = null
+    private var serverError: LocalLlmError? = null
 
     @Volatile
     private var operationToken: Long = 0L
@@ -127,7 +127,7 @@ class LocalLlmService : Service() {
                 val config = runCatching { LoadConfig.fromJson(JSONObject(raw ?: "")) }.getOrNull()
                 if (config == null) {
                     pendingConfig = null
-                    lastError = getString(R.string.local_models_invalid_config)
+                    lastError = LocalLlmErrors.friendly(getString(R.string.local_models_invalid_config))
                     phase = "error"
                     publishStatusNow()
                 } else {
@@ -140,7 +140,7 @@ class LocalLlmService : Service() {
                 if (parsed != null) {
                     applyServerConfig(parsed)
                 } else {
-                    serverError = getString(R.string.local_models_invalid_config)
+                    serverError = LocalLlmErrors.friendly(getString(R.string.local_models_invalid_config))
                     publishStatusNow()
                 }
             }
@@ -212,7 +212,11 @@ class LocalLlmService : Service() {
                 } catch (t: Throwable) {
                     runCatching { engineManager.unload() }
                     if (token == operationToken) {
-                        lastError = t.message ?: t.javaClass.simpleName
+                        val name = config.modelName.ifBlank { config.modelId }
+                        lastError = LocalLlmErrors.fromThrowable(
+                            t,
+                            getString(R.string.local_models_load_summary, name),
+                        )
                         phase = "error"
                     }
                 }
@@ -225,7 +229,7 @@ class LocalLlmService : Service() {
         val saved = LocalModelStore.readLastLoad(this)
         if (saved == null) {
             pendingConfig = null
-            lastError = getString(R.string.local_models_nothing_to_reload)
+            lastError = LocalLlmErrors.friendly(getString(R.string.local_models_nothing_to_reload))
             phase = "error"
             publishStatusNow()
             return
@@ -241,16 +245,21 @@ class LocalLlmService : Service() {
             opMutex.withLock {
                 if (token != operationToken) return@withLock
                 runCatching { engineManager.cancelGeneration() }
+                var unloadError: LocalLlmError? = null
                 runCatching { engineManager.unload() }.onFailure {
-                    lastError = it.message ?: it.javaClass.simpleName
+                    unloadError = LocalLlmErrors.fromThrowable(
+                        it,
+                        getString(R.string.local_models_unload_summary),
+                    )
+                    lastError = unloadError
                 }
                 pendingConfig = null
                 if (token == operationToken) {
-                    lastError = null
-                    if (stopAfter) {
-                        phase = "stopped"
+                    if (unloadError == null) {
+                        lastError = null
+                        phase = if (stopAfter) "stopped" else "idle"
                     } else {
-                        phase = "idle"
+                        phase = "error"
                     }
                     publishStatusNow()
                 }
@@ -293,10 +302,10 @@ class LocalLlmService : Service() {
                 serverError = null
             } catch (t: Throwable) {
                 runCatching { candidate.stop() }
-                serverError = getString(
-                    R.string.local_models_server_bind_error,
-                    normalized.port,
-                    t.message ?: t.javaClass.simpleName,
+                serverError = LocalLlmErrors.fromThrowable(
+                    t,
+                    getString(R.string.local_models_server_bind_summary, normalized.port),
+                    fallbackReason = LocalLlmErrors.PORT_REASON,
                 )
             }
         } else {
@@ -349,8 +358,10 @@ class LocalLlmService : Service() {
             availableRamMb = availableRam,
             backendNote = backendNote,
             moeStreaming = config?.moeStreaming ?: false,
-            error = lastError,
-            serverError = serverError,
+            error = lastError?.message,
+            errorDetails = lastError?.details?.takeIf { it.isNotBlank() },
+            serverError = serverError?.message,
+            serverErrorDetails = serverError?.details?.takeIf { it.isNotBlank() },
             updatedAt = System.currentTimeMillis(),
         )
     }

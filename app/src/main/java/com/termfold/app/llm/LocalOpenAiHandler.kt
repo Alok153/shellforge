@@ -55,7 +55,10 @@ class LocalOpenAiHandler(
             .put("available_ram_mb", status.availableRamMb ?: JSONObject.NULL)
             .put("context_size", status.contextSize)
             .put("backend", status.backend ?: JSONObject.NULL)
-            .put("error", status.error ?: JSONObject.NULL)
+            .put(
+                "error",
+                LocalLlmErrors.sanitizeText(status.error).takeIf { it.isNotBlank() } ?: JSONObject.NULL,
+            )
             .put("time", nowMillis())
         response.sendJson(200, json.toString())
     }
@@ -90,7 +93,14 @@ class LocalOpenAiHandler(
         } catch (t: Throwable) {
             response.sendJson(
                 400,
-                OpenAiProtocol.errorJson("Request body must be valid JSON: ${t.message ?: "parse error"}", "invalid_request_error"),
+                OpenAiProtocol.errorJson(
+                    LocalLlmErrors.fromThrowable(
+                        t,
+                        "Request body must be valid JSON.",
+                        fallbackReason = LocalLlmErrors.INVALID_REASON,
+                    ).message,
+                    "invalid_request_error",
+                ),
             )
             return
         }
@@ -99,7 +109,14 @@ class LocalOpenAiHandler(
         } catch (t: Throwable) {
             response.sendJson(
                 400,
-                OpenAiProtocol.errorJson(t.message ?: "Invalid chat completion request", "invalid_request_error"),
+                OpenAiProtocol.errorJson(
+                    LocalLlmErrors.fromThrowable(
+                        t,
+                        "Invalid chat completion request.",
+                        fallbackReason = LocalLlmErrors.INVALID_REASON,
+                    ).message,
+                    "invalid_request_error",
+                ),
             )
             return
         }
@@ -151,7 +168,10 @@ class LocalOpenAiHandler(
             } catch (t: Throwable) {
                 response.sendJson(
                     500,
-                    OpenAiProtocol.errorJson(t.message ?: "Local generation failed", "server_error"),
+                    OpenAiProtocol.errorJson(
+                        LocalLlmErrors.fromThrowable(t, "Local generation failed.").message,
+                        "server_error",
+                    ),
                 )
             }
             return
@@ -171,7 +191,10 @@ class LocalOpenAiHandler(
             } catch (t: Throwable) {
                 response.sendJson(
                     500,
-                    OpenAiProtocol.errorJson(t.message ?: "Local generation failed", "server_error"),
+                    OpenAiProtocol.errorJson(
+                        LocalLlmErrors.fromThrowable(t, "Local generation failed.").message,
+                        "server_error",
+                    ),
                 )
             }
             return
@@ -215,12 +238,18 @@ class LocalOpenAiHandler(
             if (!started) {
                 response.sendJson(
                     500,
-                    OpenAiProtocol.errorJson(t.message ?: "Local generation failed", "server_error"),
+                    OpenAiProtocol.errorJson(
+                        LocalLlmErrors.fromThrowable(t, "Local generation failed.").message,
+                        "server_error",
+                    ),
                 )
             } else {
                 response.sendSseRaw(
                     OpenAiProtocol.sseFrame(
-                        OpenAiProtocol.errorJson(t.message ?: "Local generation failed", "server_error"),
+                        OpenAiProtocol.errorJson(
+                            LocalLlmErrors.fromThrowable(t, "Local generation failed.").message,
+                            "server_error",
+                        ),
                     ),
                 )
                 response.sendSseRaw(OpenAiProtocol.SSE_DONE)

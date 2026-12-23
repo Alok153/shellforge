@@ -1,7 +1,10 @@
 package com.termfold.app.ui.components
 
+import com.termfold.app.ui.screens.SettingsPage
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class RootSwipeRouterTest {
@@ -64,6 +67,17 @@ class RootSwipeRouterTest {
             RootSwipeAction.NONE,
             RootSwipeRouter.route(startX = 100f, width = width, dx = 200f, dy = 0f, minDistance = 0f),
         )
+    }
+
+    @Test
+    fun `root swipes are disabled on Local Models and other settings sub-screens`() {
+        assertFalse(rootTabSwipesEnabled(NavTab.SETTINGS, SettingsPage.LocalModels))
+        assertFalse(rootTabSwipesEnabled(NavTab.SETTINGS, SettingsPage.Adb))
+        assertFalse(rootTabSwipesEnabled(NavTab.SETTINGS, SettingsPage.Sandbox))
+        assertTrue(rootTabSwipesEnabled(NavTab.SETTINGS, SettingsPage.Main))
+        assertTrue(rootTabSwipesEnabled(NavTab.FOLDERS, SettingsPage.LocalModels))
+        assertTrue(rootTabSwipesEnabled(NavTab.FILES, SettingsPage.Main))
+        assertTrue(rootTabSwipesEnabled(NavTab.APPS, SettingsPage.Main))
     }
 
     @Test

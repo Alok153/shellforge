@@ -135,6 +135,78 @@ class ForgeFactoryTest {
     }
 
     @Test
+    fun `Qwen3_5 GGUF and optional mmproj open via direct POSIX path`() {
+        assertEquals(
+            "/storage/emulated/0/AKN ForgeFactory/gguf/qwen3.5-4b/Qwen3.5-4B-Q4_K_M.gguf",
+            SafPathResolver.directPathFromUriString(
+                "content://com.android.externalstorage.documents/document/" +
+                    "primary%3AAKN%20ForgeFactory%2Fgguf%2Fqwen3.5-4b%2FQwen3.5-4B-Q4_K_M.gguf",
+                "/storage/emulated/0",
+            ),
+        )
+        assertEquals(
+            "/storage/emulated/0/AKN ForgeFactory/gguf/qwen3.5-4b/mmproj-BF16.gguf",
+            SafPathResolver.directPathFromUriString(
+                "content://com.android.externalstorage.documents/document/" +
+                    "primary%3AAKN%20ForgeFactory%2Fgguf%2Fqwen3.5-4b%2Fmmproj-BF16.gguf",
+                "/storage/emulated/0",
+            ),
+        )
+        val temp = File(System.getProperty("java.io.tmpdir"), "forgefactory-qwen35-${System.nanoTime()}")
+        try {
+            val root = ForgeFactory.rootDir(temp)
+            ForgeFactory.ensureLayout(root)
+            val dir = File(root, "gguf/qwen3.5-4b").apply { mkdirs() }
+            val model = File(dir, "Qwen3.5-4B-Q4_K_M.gguf").apply { writeText("gguf-test") }
+            val mmproj = File(dir, "mmproj-BF16.gguf").apply { writeText("mmproj-test") }
+            val modelPath = requireNotNull(
+                SafPathResolver.directPathFromUriString(
+                    "content://com.android.externalstorage.documents/document/" +
+                        "primary%3AAKN%20ForgeFactory%2Fgguf%2Fqwen3.5-4b%2FQwen3.5-4B-Q4_K_M.gguf",
+                    temp.absolutePath,
+                ),
+            )
+            val mmprojPath = requireNotNull(
+                SafPathResolver.directPathFromUriString(
+                    "content://com.android.externalstorage.documents/document/" +
+                        "primary%3AAKN%20ForgeFactory%2Fgguf%2Fqwen3.5-4b%2Fmmproj-BF16.gguf",
+                    temp.absolutePath,
+                ),
+            )
+            assertEquals(model.canonicalPath, File(modelPath).canonicalPath)
+            assertEquals(mmproj.canonicalPath, File(mmprojPath).canonicalPath)
+            assertTrue(File(modelPath).isFile && File(modelPath).canRead())
+            assertTrue(File(mmprojPath).isFile && File(mmprojPath).canRead())
+            assertEquals("gguf-test", File(modelPath).readText())
+            assertEquals("mmproj-test", File(mmprojPath).readText())
+
+            val entry = LocalModelEntry(
+                id = "qwen35-4b",
+                name = "Qwen3.5-4B",
+                engine = EngineKind.LLAMA_CPP,
+                path = modelPath,
+                sizeBytes = model.length(),
+                source = "external",
+                mmprojPath = mmprojPath,
+                supportsVision = true,
+                family = "Qwen3.5",
+                quant = "Q4_K_M",
+                relativePath = "gguf/qwen3.5-4b/Qwen3.5-4B-Q4_K_M.gguf",
+            )
+            assertTrue(entry.exists())
+            val withVision = entry.toLoadConfig(backend = BackendPreference.CPU, includeVision = true)
+            assertEquals(modelPath, withVision.modelPath)
+            assertEquals(mmprojPath, withVision.mmprojPath)
+            assertEquals(BackendPreference.CPU, withVision.backend)
+            val textOnly = entry.toLoadConfig(backend = BackendPreference.AUTO, includeVision = false)
+            assertEquals(modelPath, textOnly.modelPath)
+            assertNull(textOnly.mmprojPath)
+        } finally {
+            temp.deleteRecursively()
+        }
+    }
+
+    @Test
     fun `SAF resolver extracts direct POSIX paths and rejects unsupported URIs`() {
         val decoded = SafPathResolver.directPathFromUriString(
             "content://com.android.externalstorage.documents/document/primary%3AAKN%20ForgeFactory%2Fgguf%2Fmodel.gguf",

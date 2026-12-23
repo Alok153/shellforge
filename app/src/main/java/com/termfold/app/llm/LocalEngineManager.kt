@@ -22,7 +22,7 @@ class LocalEngineManager(private val context: Context) {
     private var loadedConfig: LoadConfig? = null
 
     @Volatile
-    private var lastGenerationError: String? = null
+    private var lastGenerationError: LocalLlmError? = null
 
     val currentConfig: LoadConfig? get() = loadedConfig
     val currentBackend: LocalEngineBackend? get() = backend
@@ -86,7 +86,12 @@ class LocalEngineManager(private val context: Context) {
         }
         if (old != null) {
             runCatching { old.unload() }
-                .onFailure { lastGenerationError = it.message ?: "unload failed" }
+                .onFailure {
+                    lastGenerationError = LocalLlmErrors.fromThrowable(
+                        it,
+                        "Could not unload the local model.",
+                    )
+                }
         }
     }
 
@@ -115,5 +120,5 @@ class LocalEngineManager(private val context: Context) {
         backend?.cancel()
     }
 
-    fun lastError(): String? = lastGenerationError
+    fun lastError(): String? = lastGenerationError?.message
 }

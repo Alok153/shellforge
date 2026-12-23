@@ -47,6 +47,7 @@ class LocalHttpServerTest {
     ) {
         var generateCalls = 0
         var lastRequest: GenerationRequest? = null
+        var generateError: Throwable? = null
         val server = LocalHttpServer(0, token) { request, response ->
             LocalOpenAiHandler(
                 statusProvider = { status },
@@ -55,6 +56,7 @@ class LocalHttpServerTest {
                 generateBlocking = { request, onChunk ->
                     generateCalls++
                     lastRequest = request
+                    generateError?.let { throw it }
                     if (request.stream && request.toolsJson.isNullOrBlank()) {
                         streamPieces.forEach(onChunk)
                         streamPieces.joinToString("")
@@ -410,6 +412,48 @@ class LocalHttpServerTest {
                 unavailable.json().getJSONObject("error").getString("type"),
             )
             assertTrue(unavailable.json().getJSONObject("error").getString("message").contains("Local Models"))
+        } finally {
+            fixture.close()
+        }
+    }
+
+    @Test
+    fun `http health and generation errors never leak internal class names or raw throwable text`() {
+        val fixture = Fixture()
+        try {
+            val raw = "NoClassDefFoundError: Could not initialize class com.termfold.app.llm.nativebridge.LlamaBridge"
+            fixture.status = fixture.status.copy(phase = "error", error = raw)
+            val health = fixture.request("GET", "/health")
+            assertEquals(200, health.status)
+            val healthError = health.json().getString("error")
+            assertFalse(healthError.contains("com.termfold"))
+            assertFalse(healthError.contains("LlamaBridge"))
+            assertFalse(healthError.contains("NoClassDefFoundError"))
+
+            fixture.status = fixture.status.copy(phase = "loaded", error = null)
+            fixture.generateError = NoClassDefFoundError(
+                "Could not initialize class com.termfold.app.llm.nativebridge.LlamaBridge",
+            )
+            val body = JSONObject()
+                .put("model", "qwen-local")
+                .put(
+                    "messages",
+                    org.json.JSONArray().put(JSONObject().put("role", "user").put("content", "Hi")),
+                )
+                .toString()
+            val reply = fixture.request(
+                "POST",
+                "/v1/chat/completions",
+                body,
+                mapOf("Authorization" to "Bearer secret-token"),
+            )
+            assertEquals(500, reply.status)
+            val message = reply.json().getJSONObject("error").getString("message")
+            assertTrue(message.isNotBlank())
+            assertFalse(message.contains("com.termfold"))
+            assertFalse(message.contains("LlamaBridge"))
+            assertFalse(message.contains("NoClassDefFoundError"))
+            assertTrue(message.contains("native engine library"))
         } finally {
             fixture.close()
         }

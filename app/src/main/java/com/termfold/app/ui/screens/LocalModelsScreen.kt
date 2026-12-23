@@ -1,6 +1,8 @@
 package com.termfold.app.ui.screens
 
 import android.Manifest
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -18,11 +20,13 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
@@ -71,6 +75,8 @@ import com.termfold.app.llm.LlamaRuntimeCapabilities
 import com.termfold.app.llm.LoadConfig
 import com.termfold.app.llm.LocalEngineBackend
 import com.termfold.app.llm.LocalLlmClient
+import com.termfold.app.llm.LocalLlmError
+import com.termfold.app.llm.LocalLlmErrors
 import com.termfold.app.llm.LocalModelCatalogEntry
 import com.termfold.app.llm.LocalModelEntry
 import com.termfold.app.llm.LocalModelStore
@@ -85,6 +91,8 @@ import com.termfold.app.llm.OpenClRuntime
 import com.termfold.app.llm.PreflightGuard
 import com.termfold.app.llm.PreflightRequest
 import com.termfold.app.llm.ServerConfig
+import com.termfold.app.llm.errorReport
+import com.termfold.app.llm.serverErrorReport
 import com.termfold.app.ui.theme.Mono
 import com.termfold.app.ui.theme.Palette
 import com.termfold.app.ui.theme.TermFoldIcons
@@ -151,6 +159,7 @@ internal fun LocalModelWiringCard(
     var enabled by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var notice by remember { mutableStateOf<String?>(null) }
+    var noticeError by remember { mutableStateOf<LocalLlmError?>(null) }
 
     LaunchedEffect(Unit) {
         while (isActive) {
@@ -176,9 +185,11 @@ internal fun LocalModelWiringCard(
         if (busy) return
         if (enable && !status.isLoaded) {
             notice = context.getString(R.string.local_models_use_need_loaded)
+            noticeError = null
             return
         }
         busy = true
+        noticeError = null
         scope.launch {
             try {
                 if (enable) {
@@ -200,15 +211,21 @@ internal fun LocalModelWiringCard(
                     }
                     enabled = true
                     notice = context.getString(R.string.local_models_wiring_on, current.third.baseUrl)
+                    noticeError = null
                 } else {
                     withContext(Dispatchers.IO) { LocalWiring.disable(app) }
                     val presetNames = LocalWiring.presets("local-model").map { it.name }.toSet()
                     defaults.filter { it.name in presetNames }.forEach { onDeleteDefaultSession(it.id) }
                     enabled = false
                     notice = context.getString(R.string.local_models_wiring_off)
+                    noticeError = null
                 }
             } catch (t: Throwable) {
-                notice = t.message ?: t.javaClass.simpleName
+                notice = null
+                noticeError = LocalLlmErrors.fromThrowable(
+                    t,
+                    context.getString(R.string.local_models_wiring_summary),
+                )
             } finally {
                 busy = false
             }
@@ -318,6 +335,10 @@ internal fun LocalModelWiringCard(
                 overflow = TextOverflow.Ellipsis,
             )
         }
+        noticeError?.let {
+            Spacer(Modifier.height(5.dp))
+            ErrorNoticeLine(it)
+        }
     }
 }
 
@@ -345,9 +366,9 @@ fun LocalModelsScreen(
     var totalRamBytes by remember { mutableStateOf(0L) }
     var filter by rememberSaveable { mutableStateOf("all") }
     var message by remember { mutableStateOf<String?>(null) }
-    var errorText by remember { mutableStateOf<String?>(null) }
+    var errorText by remember { mutableStateOf<LocalLlmError?>(null) }
     val downloadProgress = remember { mutableStateMapOf<String, Float>() }
-    val downloadErrors = remember { mutableStateMapOf<String, String>() }
+    val downloadErrors = remember { mutableStateMapOf<String, LocalLlmError>() }
     var importBusy by remember { mutableStateOf(false) }
     var importProgress by remember { mutableStateOf<Float?>(null) }
     var pendingDelete by remember { mutableStateOf<LocalModelEntry?>(null) }
@@ -355,18 +376,18 @@ fun LocalModelsScreen(
     var portText by rememberSaveable { mutableStateOf("11435") }
     var tokenText by rememberSaveable { mutableStateOf("") }
     var serverMessage by remember { mutableStateOf<String?>(null) }
-    var serverError by remember { mutableStateOf<String?>(null) }
+    var serverError by remember { mutableStateOf<LocalLlmError?>(null) }
     var searchQuery by rememberSaveable { mutableStateOf("") }
     var liveModels by remember { mutableStateOf<List<LocalModelCatalogEntry>>(emptyList()) }
     var liveLoading by remember { mutableStateOf(false) }
     var liveProgress by remember { mutableStateOf(0f) }
-    var liveError by remember { mutableStateOf<String?>(null) }
+    var liveError by remember { mutableStateOf<LocalLlmError?>(null) }
     var liveUpdatedAt by remember { mutableStateOf(0L) }
     var liveFromCache by remember { mutableStateOf(false) }
     var directModels by remember { mutableStateOf<List<LocalModelCatalogEntry>>(emptyList()) }
     var directLoading by remember { mutableStateOf(false) }
     var directProgress by remember { mutableStateOf(0f) }
-    var directError by remember { mutableStateOf<String?>(null) }
+    var directError by remember { mutableStateOf<LocalLlmError?>(null) }
     var directQuery by remember { mutableStateOf("") }
     var hasStorageAccess by remember { mutableStateOf(LocalModelStore.hasStoragePermission(app)) }
     var scanningExternal by remember { mutableStateOf(false) }
@@ -415,9 +436,9 @@ fun LocalModelsScreen(
                 }
             } catch (t: Throwable) {
                 if (announce) {
-                    errorText = context.getString(
-                        R.string.local_models_storage_scan_error,
-                        t.message ?: t.javaClass.simpleName,
+                    errorText = LocalLlmErrors.fromThrowable(
+                        t,
+                        context.getString(R.string.local_models_storage_scan_summary),
                     )
                 }
             } finally {
@@ -440,7 +461,10 @@ fun LocalModelsScreen(
                 directModels = result
                 directQuery = query
             } catch (t: Throwable) {
-                directError = t.message ?: t.javaClass.simpleName
+                directError = LocalLlmErrors.fromThrowable(
+                    t,
+                    context.getString(R.string.local_models_hf_search_summary),
+                )
             } finally {
                 directLoading = false
             }
@@ -461,7 +485,10 @@ fun LocalModelsScreen(
                 liveUpdatedAt = System.currentTimeMillis()
                 liveFromCache = false
             } catch (t: Throwable) {
-                liveError = t.message ?: t.javaClass.simpleName
+                liveError = LocalLlmErrors.fromThrowable(
+                    t,
+                    context.getString(R.string.local_models_live_summary),
+                )
             } finally {
                 liveLoading = false
             }
@@ -490,11 +517,17 @@ fun LocalModelsScreen(
     }
 
     fun requestStorageAccess() {
+        val report = { t: Throwable ->
+            LocalLlmErrors.fromThrowable(
+                t,
+                context.getString(R.string.local_models_storage_permission_summary),
+            )
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             val intent = LocalModelStore.storagePermissionIntent(app)
             if (intent != null) {
                 runCatching { storageSettingsLauncher.launch(intent) }
-                    .onFailure { errorText = it.message ?: it.javaClass.simpleName }
+                    .onFailure { errorText = report(it) }
             }
         } else {
             runCatching {
@@ -504,7 +537,7 @@ fun LocalModelsScreen(
                         Manifest.permission.WRITE_EXTERNAL_STORAGE,
                     ),
                 )
-            }.onFailure { errorText = it.message ?: it.javaClass.simpleName }
+            }.onFailure { errorText = report(it) }
         }
     }
 
@@ -561,13 +594,14 @@ fun LocalModelsScreen(
 
     fun loadConfig(entry: LocalModelEntry, config: LoadConfig) {
         errorText = null
-        message = context.getString(R.string.local_models_load_started, config.modelName.ifBlank { config.modelId })
+        val modelLabel = config.modelName.ifBlank { config.modelId }
+        message = context.getString(R.string.local_models_load_started, modelLabel)
         scope.launch {
             LocalLlmClient.loadModel(app, config)
                 .onFailure {
-                    errorText = context.getString(
-                        R.string.local_models_load_error,
-                        it.message ?: it.javaClass.simpleName,
+                    errorText = LocalLlmErrors.fromThrowable(
+                        it,
+                        context.getString(R.string.local_models_load_summary, modelLabel),
                     )
                 }
             if (LocalModelStore.isWiringEnabled(app)) {
@@ -580,9 +614,9 @@ fun LocalModelsScreen(
         scope.launch {
             errorText = null
             LocalLlmClient.unloadModel(app).onFailure {
-                errorText = context.getString(
-                    R.string.local_models_load_error,
-                    it.message ?: it.javaClass.simpleName,
+                errorText = LocalLlmErrors.fromThrowable(
+                    it,
+                    context.getString(R.string.local_models_unload_summary),
                 )
             }
         }
@@ -592,7 +626,10 @@ fun LocalModelsScreen(
         scope.launch {
             errorText = null
             LocalLlmClient.reloadLast(app).onFailure {
-                errorText = it.message ?: it.javaClass.simpleName
+                errorText = LocalLlmErrors.fromThrowable(
+                    it,
+                    context.getString(R.string.local_models_reload_summary),
+                )
             }
         }
     }
@@ -605,9 +642,9 @@ fun LocalModelsScreen(
                 refreshEntries()
                 if (wiringEnabled) withContext(Dispatchers.IO) { runCatching { LocalWiring.syncIfEnabled(app) } }
             }.onFailure {
-                errorText = context.getString(
-                    R.string.local_models_delete_error,
-                    it.message ?: it.javaClass.simpleName,
+                errorText = LocalLlmErrors.fromThrowable(
+                    it,
+                    context.getString(R.string.local_models_delete_summary, entry.name),
                 )
             }
         }
@@ -639,7 +676,10 @@ fun LocalModelsScreen(
                 refreshEntries()
                 if (wiringEnabled) withContext(Dispatchers.IO) { runCatching { LocalWiring.syncIfEnabled(app) } }
             } catch (t: Throwable) {
-                downloadErrors[key] = t.message ?: t.javaClass.simpleName
+                downloadErrors[key] = LocalLlmErrors.fromThrowable(
+                    t,
+                    context.getString(R.string.local_models_download_summary, card.name),
+                )
             } finally {
                 downloadProgress.remove(key)
             }
@@ -667,9 +707,9 @@ fun LocalModelsScreen(
                     refreshEntries()
                     if (wiringEnabled) withContext(Dispatchers.IO) { runCatching { LocalWiring.syncIfEnabled(app) } }
                 } catch (t: Throwable) {
-                    errorText = context.getString(
-                        R.string.local_models_import_error,
-                        t.message ?: t.javaClass.simpleName,
+                    errorText = LocalLlmErrors.fromThrowable(
+                        t,
+                        context.getString(R.string.local_models_import_summary),
                     )
                 } finally {
                     importBusy = false
@@ -699,9 +739,9 @@ fun LocalModelsScreen(
                     refreshEntries()
                     if (wiringEnabled) withContext(Dispatchers.IO) { runCatching { LocalWiring.syncIfEnabled(app) } }
                 } catch (t: Throwable) {
-                    errorText = context.getString(
-                        R.string.local_models_import_error,
-                        t.message ?: t.javaClass.simpleName,
+                    errorText = LocalLlmErrors.fromThrowable(
+                        t,
+                        context.getString(R.string.local_models_import_summary),
                     )
                 } finally {
                     importBusy = false
@@ -714,7 +754,9 @@ fun LocalModelsScreen(
     fun saveServer() {
         val port = portText.trim().toIntOrNull()
         if (port == null || port !in ServerConfig.MIN_PORT..ServerConfig.MAX_PORT) {
-            serverError = context.getString(R.string.local_models_server_invalid_port)
+            serverError = LocalLlmErrors.friendly(
+                context.getString(R.string.local_models_server_invalid_port),
+            )
             return
         }
         serverError = null
@@ -730,7 +772,10 @@ fun LocalModelsScreen(
                     }
                 }
                 .onFailure {
-                    serverError = it.message ?: it.javaClass.simpleName
+                    serverError = LocalLlmErrors.fromThrowable(
+                        it,
+                        context.getString(R.string.local_models_server_save_summary),
+                    )
                 }
         }
     }
@@ -813,7 +858,7 @@ fun LocalModelsScreen(
             errorText?.let { error ->
                 item {
                     Spacer(Modifier.height(8.dp))
-                    NoticeLine(error, Palette.Pink)
+                    ErrorNoticeLine(error)
                 }
             }
             message?.let { msg ->
@@ -822,19 +867,18 @@ fun LocalModelsScreen(
                     NoticeLine(msg, Palette.Green)
                 }
             }
-            status.error?.takeIf { it.isNotBlank() && it != errorText }?.let { error ->
-                item {
-                    Spacer(Modifier.height(8.dp))
-                    NoticeLine(error, Palette.Pink)
+            status.errorReport()
+                ?.takeIf { report -> report.message != errorText?.message }
+                ?.let { error ->
+                    item {
+                        Spacer(Modifier.height(8.dp))
+                        ErrorNoticeLine(error)
+                    }
                 }
-            }
-            status.serverError?.takeIf { it.isNotBlank() }?.let { error ->
+            status.serverErrorReport()?.let { error ->
                 item {
                     Spacer(Modifier.height(8.dp))
-                    NoticeLine(
-                        stringResource(R.string.local_models_server_error, error),
-                        Palette.Pink,
-                    )
+                    ErrorNoticeLine(error)
                 }
             }
 
@@ -990,19 +1034,13 @@ fun LocalModelsScreen(
             liveError?.let { liveErr ->
                 item {
                     Spacer(Modifier.height(4.dp))
-                    NoticeLine(
-                        stringResource(R.string.local_models_live_error, liveErr),
-                        Palette.Pink,
-                    )
+                    ErrorNoticeLine(liveErr)
                 }
             }
             directError?.let { err ->
                 item {
                     Spacer(Modifier.height(4.dp))
-                    NoticeLine(
-                        stringResource(R.string.local_models_hf_search_error, err),
-                        Palette.Pink,
-                    )
+                    ErrorNoticeLine(err)
                 }
             }
             item { Spacer(Modifier.height(8.dp)) }
@@ -1418,6 +1456,109 @@ private fun NoticeLine(text: String, colour: Color) {
     )
 }
 
+/** Friendly error banner with a collapsible Details / Copy log dialog for the sanitized log. */
+@Composable
+private fun ErrorNoticeLine(
+    error: LocalLlmError,
+    showSummary: Boolean = true,
+) {
+    var showDetails by remember(error) { mutableStateOf(false) }
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(11.dp))
+            .background(Palette.Card)
+            .padding(horizontal = 12.dp, vertical = 9.dp),
+    ) {
+        if (showSummary) {
+            Text(
+                text = error.summary,
+                style = MaterialTheme.typography.bodySmall,
+                color = Palette.Pink,
+            )
+        }
+        if (error.reason.isNotBlank() && !error.reason.equals(error.summary, ignoreCase = true)) {
+            if (showSummary) Spacer(Modifier.height(2.dp))
+            Text(
+                text = error.reason,
+                style = MaterialTheme.typography.bodySmall,
+                color = Palette.Pink,
+            )
+        }
+        Spacer(Modifier.height(4.dp))
+        Text(
+            text = stringResource(R.string.local_models_error_details_action),
+            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+            color = Palette.Accent,
+            modifier = Modifier
+                .clip(RoundedCornerShape(6.dp))
+                .clickable { showDetails = true }
+                .padding(vertical = 2.dp, horizontal = 2.dp),
+        )
+    }
+    if (showDetails) {
+        ErrorDetailsDialog(error = error, onDismiss = { showDetails = false })
+    }
+}
+
+@Composable
+private fun ErrorDetailsDialog(
+    error: LocalLlmError,
+    onDismiss: () -> Unit,
+) {
+    val context = LocalContext.current
+    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+    var copied by remember(error) { mutableStateOf(false) }
+    val logText = remember(error) { error.logText() }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = Palette.CardElevated,
+        shape = RoundedCornerShape(20.dp),
+        title = {
+            Text(
+                text = stringResource(R.string.local_models_error_details_title),
+                style = MaterialTheme.typography.titleMedium,
+                color = Palette.Text,
+            )
+        },
+        text = {
+            Column(
+                modifier = Modifier
+                    .heightIn(max = 280.dp)
+                    .verticalScroll(rememberScrollState()),
+            ) {
+                Text(
+                    text = logText,
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontFamily = Mono,
+                        fontSize = 10.sp,
+                        lineHeight = 15.sp,
+                    ),
+                    color = Palette.TextDim,
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                clipboard?.setPrimaryClip(ClipData.newPlainText("ShellForge error log", logText))
+                copied = true
+            }) {
+                Text(
+                    text = stringResource(
+                        if (copied) R.string.local_models_error_copied else R.string.local_models_error_copy_log,
+                    ),
+                    color = Palette.Accent,
+                )
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(stringResource(R.string.local_models_error_close), color = Palette.TextDim)
+            }
+        },
+    )
+}
+
 @Composable
 private fun ActiveModelCard(
     status: EngineStatus,
@@ -1426,7 +1567,7 @@ private fun ActiveModelCard(
     portText: String,
     tokenText: String,
     serverMessage: String?,
-    serverError: String?,
+    serverError: LocalLlmError?,
     onUnload: () -> Unit,
     onReload: () -> Unit,
     onToggleServerSettings: () -> Unit,
@@ -1449,6 +1590,7 @@ private fun ActiveModelCard(
         else -> stringResource(R.string.local_models_phase_idle)
     }
     val busy = status.phase == "loading" || status.phase == "unloading"
+    val modelError = status.errorReport()
     val backendText = status.backend?.takeIf { it.isNotBlank() } ?: "CPU"
     val rssText = stringResource(
         R.string.local_models_telemetry_rss,
@@ -1574,31 +1716,21 @@ private fun ActiveModelCard(
                     )
                 }
             }
-            status.error?.takeIf { it.isNotBlank() }?.let { error ->
-                Spacer(Modifier.height(3.dp))
-                Text(
-                    text = error,
-                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                    color = Palette.Pink,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+            modelError?.let {
+                Spacer(Modifier.height(6.dp))
+                ErrorNoticeLine(it)
             }
         } else {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                val failed = status.phase == "error" || status.phase == "stopped" || status.error != null
+                val failed = status.phase == "error" || status.phase == "stopped" || modelError != null
                 Text(
-                    text = if (failed) {
-                        status.error ?: stringResource(R.string.local_models_no_model_loaded)
-                    } else {
-                        stringResource(R.string.local_models_no_model_loaded)
-                    },
+                    text = modelError?.summary ?: stringResource(R.string.local_models_no_model_loaded),
                     style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp, lineHeight = 16.sp),
                     color = if (failed) Palette.Pink else Palette.TextDim,
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
@@ -1611,6 +1743,10 @@ private fun ActiveModelCard(
                         onClick = onReload,
                     )
                 }
+            }
+            modelError?.let {
+                Spacer(Modifier.height(5.dp))
+                ErrorNoticeLine(it, showSummary = false)
             }
         }
 
@@ -1686,7 +1822,8 @@ private fun ActiveModelCard(
                         Text(it, style = MaterialTheme.typography.bodySmall, color = Palette.Green)
                     }
                     serverError?.let {
-                        Text(it, style = MaterialTheme.typography.bodySmall, color = Palette.Pink)
+                        Spacer(Modifier.height(3.dp))
+                        ErrorNoticeLine(it)
                     }
                 }
             }
@@ -1986,7 +2123,7 @@ private fun FamilyModelCard(
     totalRamBytes: Long,
     runtimeCaps: LlamaRuntimeCapabilities,
     downloadProgress: (LocalModelCatalogEntry, LocalModelVariant) -> Float?,
-    downloadError: (LocalModelCatalogEntry, LocalModelVariant) -> String?,
+    downloadError: (LocalModelCatalogEntry, LocalModelVariant) -> LocalLlmError?,
     onDownload: (LocalModelCatalogEntry, LocalModelVariant, Boolean) -> Unit,
     onLoad: (LocalModelEntry, LocalModelCatalogEntry, Boolean, Int, BackendPreference, String, Int, Boolean, Boolean, Int) -> Unit,
     onUnload: () -> Unit,
@@ -2146,7 +2283,7 @@ private fun FamilyModelCard(
     val statusColor: Color
     when {
         error != null -> {
-            statusText = stringResource(R.string.local_models_download_error, error)
+            statusText = error.message
             statusColor = Palette.Pink
         }
         downloading -> {
@@ -2328,13 +2465,14 @@ private fun FamilyModelCard(
                     variantId = fittingVariants.firstOrNull { it.label == chosenLabel }?.id ?: variantId
                 },
             )
-            if (visionAvailable) {
-                SlimCheck(
-                    checked = effectiveIncludeVision,
-                    label = visionToggleLabel,
-                    onChange = { includeVisionState = it },
-                )
-            }
+        }
+        if (visionAvailable) {
+            Spacer(Modifier.height(5.dp))
+            SlimCheck(
+                checked = effectiveIncludeVision,
+                label = visionToggleLabel,
+                onChange = { includeVisionState = it },
+            )
         }
 
         if (variant == null) {

@@ -75,7 +75,7 @@ class LlamaCppBackend : LocalEngineBackend {
                 )
             } catch (t: Throwable) {
                 throw IllegalStateException(
-                    t.message ?: "llama.cpp could not load ${config.modelPath}",
+                    LocalLlmErrors.fromThrowable(t, "llama.cpp could not load the model.").message,
                     t,
                 )
             }

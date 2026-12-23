@@ -91,6 +91,7 @@ import com.termfold.app.ui.components.isWide
 import com.termfold.app.ui.components.AppSurface
 import com.termfold.app.ui.components.NavTab
 import com.termfold.app.ui.components.rootTabSwipes
+import com.termfold.app.ui.components.rootTabSwipesEnabled
 import com.termfold.app.ui.screens.AgentSessionScreen
 import com.termfold.app.ui.screens.ConfirmDialog
 import com.termfold.app.ui.screens.FileManagerScreen
@@ -552,7 +553,7 @@ internal fun TermFoldRoot(viewModel: AppViewModel) {
                                 .rootTabSwipes(
                                     enabled = !preview.open && !fileEditorOpen && !appsStoreOpen &&
                                         !drawerOpen &&
-                                        (tab != NavTab.SETTINGS || settingsState.page == SettingsPage.Main),
+                                        rootTabSwipesEnabled(tab, settingsState.page),
                                     onOpenDrawer = { drawerOpen = true },
                                     onPreviousTab = {
                                         RootSwipeRouter.previous(tab)?.let { next ->

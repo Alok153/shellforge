@@ -57,6 +57,10 @@
 -keep class com.termfold.app.llm.LocalLlmService { *; }
 # LiteRT-LM loads engine/session classes reflectively inside its Android SDK.
 -keep class com.google.ai.edge.litertlm.** { *; }
+# MNN-LLM and AKN ShellForge LLM helpers are reached through JNI/reflection. Keep their class
+# names and members intact so release R8 cannot strip or rename the native call paths.
+-keep class com.alibaba.mnnllm.** { *; }
+-keep class com.akn.shellforge.llm.** { *; }
 
 # Release builds drop debug and verbose logging. Agent stderr is logged at debug level and can
 # contain tokens or file contents; it also costs time on slow phones.

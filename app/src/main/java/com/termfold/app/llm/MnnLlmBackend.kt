@@ -71,7 +71,7 @@ class MnnLlmBackend : LocalEngineBackend {
                 MnnBridge.nativeLoad(dir.absolutePath, mergedJson)
             } catch (t: Throwable) {
                 throw IllegalStateException(
-                    t.message ?: "MNN could not load ${config.modelPath}",
+                    LocalLlmErrors.fromThrowable(t, "MNN could not load the model.").message,
                     t,
                 )
             }

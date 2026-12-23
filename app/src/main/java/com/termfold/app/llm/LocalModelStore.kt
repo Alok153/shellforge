@@ -832,13 +832,14 @@ class LocalModelStore(private val context: Context) {
             if (!file.isFile) return EngineStatus()
             return runCatching { EngineStatus.fromJson(JSONObject(file.readText())) }
                 .getOrDefault(EngineStatus())
+                .sanitized()
         }
 
         /** Status with a liveness check: a dead service never looks loaded/loading to the UI. */
         fun readStatus(context: Context): EngineStatus {
             val raw = readStatusRaw(context)
             if (raw.phase in setOf("loading", "loaded") && !isServiceAlive(context)) {
-                return raw.copy(phase = "stopped", error = STOPPED_BY_ANDROID_MESSAGE)
+                return raw.copy(phase = "stopped", error = STOPPED_BY_ANDROID_MESSAGE).sanitized()
             }
             return raw
         }

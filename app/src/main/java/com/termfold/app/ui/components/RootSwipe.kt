@@ -6,10 +6,19 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.unit.dp
+import com.termfold.app.ui.screens.SettingsPage
 import kotlin.math.abs
 
 /** What a horizontal drag on a top-level tab should do. */
 enum class RootSwipeAction { NONE, OPEN_DRAWER, PREVIOUS_TAB, NEXT_TAB }
+
+/**
+ * Root-tab swipes belong to the four top-level pages only. Pushed Settings sub-screens such as
+ * Local Models have their own horizontal controls (filter chips, Context slider, card pill rows),
+ * so the root gesture must stay disabled there and let those controls consume every drag.
+ */
+fun rootTabSwipesEnabled(tab: NavTab, settingsPage: SettingsPage): Boolean =
+    tab != NavTab.SETTINGS || settingsPage == SettingsPage.Main
 
 /**
  * Deterministic touch-start routing for the four root tabs.

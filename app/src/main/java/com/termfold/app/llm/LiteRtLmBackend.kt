@@ -100,7 +100,7 @@ class LiteRtLmBackend(
             } catch (t: Throwable) {
                 runCatching { created.close() }
                 throw IllegalStateException(
-                    t.message ?: "LiteRT-LM failed to initialize ${config.modelPath}",
+                    LocalLlmErrors.fromThrowable(t, "LiteRT-LM failed to initialize the model.").message,
                     t,
                 )
             }
@@ -184,7 +184,10 @@ class LiteRtLmBackend(
                 eng.createSession(SessionConfig(sampler))
             }
         } catch (t: Throwable) {
-            throw IllegalStateException(t.message ?: "LiteRT-LM could not create a session", t)
+            throw IllegalStateException(
+                LocalLlmErrors.fromThrowable(t, "LiteRT-LM could not create a session.").message,
+                t,
+            )
         }
         activeSession = session
 

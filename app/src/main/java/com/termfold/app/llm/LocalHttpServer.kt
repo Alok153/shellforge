@@ -209,7 +209,10 @@ class LocalHttpServer(
                     response.sendJson(
                         500,
                         OpenAiProtocol.errorJson(
-                            t.message ?: t.javaClass.simpleName,
+                            LocalLlmErrors.fromThrowable(
+                                t,
+                                "Local server request failed.",
+                            ).message,
                             "server_error",
                         ),
                     )

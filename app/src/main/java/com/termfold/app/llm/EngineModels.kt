@@ -252,8 +252,12 @@ data class EngineStatus(
     val backendNote: String? = null,
     val moeStreaming: Boolean = false,
     val error: String? = null,
+    /** Sanitized technical log behind the friendly model error; never shown inline. */
+    val errorDetails: String? = null,
     /** Loopback HTTP bind/configuration problem, independent of the model load state. */
     val serverError: String? = null,
+    /** Sanitized technical log behind the friendly server error. */
+    val serverErrorDetails: String? = null,
     val updatedAt: Long = 0L,
 ) {
     val isLoaded: Boolean get() = phase == "loaded"
@@ -276,7 +280,9 @@ data class EngineStatus(
         .put("backendNote", backendNote ?: JSONObject.NULL)
         .put("moeStreaming", moeStreaming)
         .put("error", error ?: JSONObject.NULL)
+        .put("errorDetails", errorDetails ?: JSONObject.NULL)
         .put("serverError", serverError ?: JSONObject.NULL)
+        .put("serverErrorDetails", serverErrorDetails ?: JSONObject.NULL)
         .put("updatedAt", updatedAt)
 
     companion object {
@@ -297,7 +303,9 @@ data class EngineStatus(
             backendNote = json.optStringOrNull("backendNote"),
             moeStreaming = json.optBoolean("moeStreaming", false),
             error = json.optStringOrNull("error"),
+            errorDetails = json.optStringOrNull("errorDetails"),
             serverError = json.optStringOrNull("serverError"),
+            serverErrorDetails = json.optStringOrNull("serverErrorDetails"),
             updatedAt = json.optLong("updatedAt", 0L),
         )
     }
