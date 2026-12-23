@@ -24,4 +24,7 @@ dist/
 /docs/media/termfold-promo.mp4
 /docs/screenshots/
 /tools/promo-v2/
+*.apk
+*.aab
+/dist/
 # <<< BlueprintX Pre-Push Guard (managed) <<<
