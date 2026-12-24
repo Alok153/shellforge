@@ -61,7 +61,7 @@ data class LoadConfig(
     val modelBytes: Long = 0L,
     /** Context window in tokens. Clamped to 2048..16384 by the llama.cpp config builder. */
     val contextSize: Int = 4096,
-    val threads: Int = Runtime.getRuntime().availableProcessors().coerceIn(2, 8),
+    val threads: Int = 4,
     val backend: BackendPreference = BackendPreference.AUTO,
     /** llama.cpp KV cache type: q8_0 (default CPU), f16 (GPU default) or q4_0. */
     val kvCacheType: String = "q8_0",
@@ -87,6 +87,8 @@ data class LoadConfig(
     val cacheReuse: Int = 256,
     /** Host RAM budget for reusable prompt KV state in MiB. */
     val cacheRamMib: Int = 1024,
+    /** Qwen3 / Qwen3.5 thinking mode toggle; false prefills an empty think block. */
+    val thinkingMode: Boolean = true,
 ) {
     fun toJson(): JSONObject = JSONObject()
         .put("modelPath", modelPath)
@@ -110,6 +112,7 @@ data class LoadConfig(
         .put("moeCacheMib", moeCacheMib)
         .put("cacheReuse", cacheReuse)
         .put("cacheRamMib", cacheRamMib)
+        .put("thinkingMode", thinkingMode)
 
     companion object {
         fun fromJson(json: JSONObject): LoadConfig {
@@ -121,7 +124,7 @@ data class LoadConfig(
                 engine = engine,
                 modelBytes = json.optLong("modelBytes", 0L),
                 contextSize = json.optInt("contextSize", 4096),
-                threads = json.optInt("threads", Runtime.getRuntime().availableProcessors().coerceIn(2, 8)),
+                threads = json.optInt("threads", 4),
                 backend = BackendPreference.fromKey(json.optString("backend")),
                 kvCacheType = json.optString("kvCacheType").ifBlank { "q8_0" },
                 useMmap = json.optBoolean("useMmap", true),
@@ -136,6 +139,7 @@ data class LoadConfig(
                 moeCacheMib = json.optInt("moeCacheMib", 512),
                 cacheReuse = json.optInt("cacheReuse", 256),
                 cacheRamMib = json.optInt("cacheRamMib", 1024),
+                thinkingMode = json.optBoolean("thinkingMode", true),
             )
         }
     }
@@ -184,6 +188,8 @@ data class GenerationRequest(
     val stop: List<String> = emptyList(),
     /** Base64 image payloads extracted from image_url content parts. */
     val imagesBase64: List<String> = emptyList(),
+    /** Request-level `enable_thinking` override; null uses the loaded model's Thinking mode. */
+    val enableThinking: Boolean? = null,
 )
 
 data class EngineCapabilities(
@@ -266,6 +272,8 @@ data class EngineMemoryStats(
     val backendNote: String? = null,
     /** "Adreno OpenCL active" or the exact CPU-fallback reason reported by the engine. */
     val backendReason: String? = null,
+    /** llama.cpp runtime/CPU/OpenCL feature report from `llama_print_system_info()`. */
+    val systemInfo: String? = null,
 )
 
 /**
@@ -308,6 +316,8 @@ data class EngineStatus(
     val backendNote: String? = null,
     /** Live backend resolution reason: "Adreno OpenCL active" or the exact CPU-fallback reason. */
     val backendReason: String? = null,
+    /** llama.cpp runtime/CPU/OpenCL feature report from `llama_print_system_info()`. */
+    val systemInfo: String? = null,
     val moeStreaming: Boolean = false,
     val error: String? = null,
     /** Sanitized technical log behind the friendly model error; never shown inline. */
@@ -337,6 +347,7 @@ data class EngineStatus(
         .put("availableRamMb", availableRamMb ?: JSONObject.NULL)
         .put("backendNote", backendNote ?: JSONObject.NULL)
         .put("backendReason", backendReason ?: JSONObject.NULL)
+        .put("systemInfo", systemInfo ?: JSONObject.NULL)
         .put("moeStreaming", moeStreaming)
         .put("error", error ?: JSONObject.NULL)
         .put("errorDetails", errorDetails ?: JSONObject.NULL)
@@ -361,6 +372,7 @@ data class EngineStatus(
             availableRamMb = if (json.isNull("availableRamMb")) null else json.optLong("availableRamMb"),
             backendNote = json.optStringOrNull("backendNote"),
             backendReason = json.optStringOrNull("backendReason"),
+            systemInfo = json.optStringOrNull("systemInfo"),
             moeStreaming = json.optBoolean("moeStreaming", false),
             error = json.optStringOrNull("error"),
             errorDetails = json.optStringOrNull("errorDetails"),

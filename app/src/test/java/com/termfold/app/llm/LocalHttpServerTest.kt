@@ -51,6 +51,7 @@ class LocalHttpServerTest {
         ),
         var generated: String = "Hello from local",
         val streamPieces: List<String> = listOf("Hel", "lo from ", "local"),
+        var defaultThinking: Boolean = true,
     ) {
         var generateCalls = 0
         var lastRequest: GenerationRequest? = null
@@ -73,6 +74,7 @@ class LocalHttpServerTest {
                     }
                 },
                 nowMillis = { 1_700_000_000_000L },
+                defaultThinkingMode = { defaultThinking },
             ).handle(request, response)
         }
         val port: Int = server.start()
@@ -613,6 +615,192 @@ class LocalHttpServerTest {
             assertEquals("POST", wrongMethod.headers["allow"])
             val health = fixture.request("GET", "/health")
             assertEquals(200, health.status)
+        } finally {
+            fixture.close()
+        }
+    }
+
+    @Test
+    fun `health exposes live OpenCL diagnostics and system info verbatim`() {
+        val activeReason = "Adreno OpenCL active · Adreno (TM) 830 · GGML_OPENCL_ADRENO_XMEM_GEMM=1"
+        val systemInfo = "CPU : ARMv8.2 = 1 | OpenCL : Adreno = 1 | "
+        val fixture = Fixture(
+            status = EngineStatus(
+                phase = "loaded",
+                engine = "llama.cpp",
+                modelId = "qwen3.5-4b",
+                modelName = "Qwen3.5 4B",
+                backend = "Adreno OpenCL",
+                backendNote = "OpenCL GPU: Adreno (TM) 830",
+                backendReason = activeReason,
+                systemInfo = systemInfo,
+                contextSize = 4096,
+                modelBytes = 2_740_937_888L,
+                tokensPerSec = 21.5,
+                prefillTokensPerSec = 88.0,
+                decodeTokensPerSec = 21.5,
+                rssMb = 1400.0,
+                availableRamMb = 3200L,
+            ),
+        )
+        try {
+            val health = fixture.request("GET", "/health")
+            assertEquals(200, health.status)
+            val json = health.json()
+            assertEquals(activeReason, json.getString("backend_reason"))
+            assertEquals(systemInfo, json.getString("system_info"))
+            assertEquals("OpenCL GPU: Adreno (TM) 830", json.getString("backend_note"))
+            assertEquals(21.5, json.getDouble("decode_tokens_per_sec"), 0.001)
+            assertEquals(88.0, json.getDouble("prefill_tokens_per_sec"), 0.001)
+            assertEquals(2_740_937_888L, json.getLong("model_bytes"))
+            assertEquals(3200L, json.getLong("available_ram_mb"))
+
+            val dlerror = "libOpenCL.so: dlopen failed: library \"libOpenCL.so\" not found; " +
+                "libOpenCL_adreno.so: dlopen failed: library \"libOpenCL_adreno.so\" not found"
+            fixture.status = fixture.status.copy(
+                backend = "CPU",
+                backendReason = dlerror,
+                systemInfo = null,
+            )
+            val fallbackJson = fixture.request("GET", "/health").json()
+            assertEquals(dlerror, fallbackJson.getString("backend_reason"))
+            assertTrue(fallbackJson.isNull("system_info"))
+
+            val platformError = "libOpenCL.so: clGetPlatformIDs failed: CL_PLATFORM_NOT_FOUND_KHR (-1001)"
+            fixture.status = fixture.status.copy(backendReason = platformError)
+            assertEquals(platformError, fixture.request("GET", "/health").json().getString("backend_reason"))
+
+            fixture.status = fixture.status.copy(backendReason = "OpenCL not compiled in")
+            assertEquals(
+                "OpenCL not compiled in",
+                fixture.request("GET", "/health").json().getString("backend_reason"),
+            )
+        } finally {
+            fixture.close()
+        }
+    }
+
+    @Test
+    fun `thinking request overrides control defaults and reasoning separation`() {
+        val plan = "<think>Plan: check both modes.</think>\nAnswer: 42"
+        val fixture = Fixture(generated = plan)
+        val auth = mapOf("Authorization" to "Bearer secret-token")
+        fun ask(extra: JSONObject.() -> Unit): HttpReply {
+            val body = JSONObject()
+                .put("model", "qwen3")
+                .put(
+                    "messages",
+                    org.json.JSONArray().put(JSONObject().put("role", "user").put("content", "Solve")),
+                )
+                .apply(extra)
+            return fixture.request("POST", "/v1/chat/completions", body.toString(), auth)
+        }
+        try {
+            val on = ask { put("enable_thinking", true) }
+            assertEquals(200, on.status)
+            val onMessage = on.json().getJSONArray("choices").getJSONObject(0).getJSONObject("message")
+            assertEquals("Answer: 42", onMessage.getString("content"))
+            assertEquals("Plan: check both modes.", onMessage.getString("reasoning_content"))
+            assertEquals(true, fixture.lastRequest!!.enableThinking)
+
+            val off = ask { put("enable_thinking", false) }
+            val offMessage = off.json().getJSONArray("choices").getJSONObject(0).getJSONObject("message")
+            assertEquals("Answer: 42", offMessage.getString("content"))
+            assertFalse(offMessage.has("reasoning_content"))
+            assertEquals(false, fixture.lastRequest!!.enableThinking)
+
+            val kwargs = ask {
+                put("chat_template_kwargs", JSONObject().put("enable_thinking", false))
+            }
+            val kwargsMessage = kwargs.json().getJSONArray("choices").getJSONObject(0)
+                .getJSONObject("message")
+            assertEquals("Answer: 42", kwargsMessage.getString("content"))
+            assertFalse(kwargsMessage.has("reasoning_content"))
+            assertEquals(false, fixture.lastRequest!!.enableThinking)
+
+            fixture.defaultThinking = false
+            val defaulted = ask { }
+            val defaultMessage = defaulted.json().getJSONArray("choices").getJSONObject(0)
+                .getJSONObject("message")
+            assertEquals("Answer: 42", defaultMessage.getString("content"))
+            assertFalse(defaultMessage.has("reasoning_content"))
+            assertEquals(false, fixture.lastRequest!!.enableThinking)
+
+            val overrideOn = ask { put("enable_thinking", true) }
+            val overrideMessage = overrideOn.json().getJSONArray("choices").getJSONObject(0)
+                .getJSONObject("message")
+            assertEquals("Answer: 42", overrideMessage.getString("content"))
+            assertEquals("Plan: check both modes.", overrideMessage.getString("reasoning_content"))
+            assertEquals(true, fixture.lastRequest!!.enableThinking)
+        } finally {
+            fixture.close()
+        }
+    }
+
+    @Test
+    fun `streaming separates reasoning_content and keeps think tokens out of content`() {
+        val pieces = listOf("<thi", "nk>Plan</thi", "nk>\nAnswer")
+        val fixture = Fixture(
+            generated = pieces.joinToString(""),
+            streamPieces = pieces,
+        )
+        val auth = mapOf("Authorization" to "Bearer secret-token")
+        fun streamBody(extra: JSONObject.() -> Unit): String = JSONObject()
+            .put("model", "qwen3")
+            .put("stream", true)
+            .put(
+                "messages",
+                org.json.JSONArray().put(JSONObject().put("role", "user").put("content", "Stream")),
+            )
+            .apply(extra)
+            .toString()
+        try {
+            val on = fixture.request(
+                "POST",
+                "/v1/chat/completions",
+                streamBody { put("enable_thinking", true) },
+                auth,
+            )
+            assertEquals(200, on.status)
+            val onFrames = on.body.split("\n\n").map { it.trim() }
+                .filter { it.startsWith("data: ") && it != OpenAiProtocol.SSE_DONE.trim() }
+            val onDeltas = onFrames.map { frame ->
+                JSONObject(frame.removePrefix("data: ").trim())
+                    .getJSONArray("choices").getJSONObject(0).getJSONObject("delta")
+            }
+            val onReasoning = onDeltas.joinToString("") { delta ->
+                if (delta.has("reasoning_content") && !delta.isNull("reasoning_content")) {
+                    delta.getString("reasoning_content")
+                } else ""
+            }
+            val onContent = onDeltas.joinToString("") { delta ->
+                if (delta.has("content") && !delta.isNull("content")) delta.getString("content") else ""
+            }
+            assertEquals("Plan", onReasoning)
+            assertEquals("Answer", onContent)
+            assertFalse(onContent.contains("think"))
+            assertFalse(onReasoning.contains("<"))
+            assertEquals("assistant", onDeltas.first().getString("role"))
+            assertEquals("Plan", onDeltas.first().getString("reasoning_content"))
+
+            val off = fixture.request(
+                "POST",
+                "/v1/chat/completions",
+                streamBody { put("enable_thinking", false) },
+                auth,
+            )
+            assertEquals(200, off.status)
+            assertFalse(off.body.contains("reasoning_content"))
+            assertFalse(off.body.contains("Plan"))
+            val offFrames = off.body.split("\n\n").map { it.trim() }
+                .filter { it.startsWith("data: ") && it != OpenAiProtocol.SSE_DONE.trim() }
+            val offContent = offFrames.joinToString("") { frame ->
+                val delta = JSONObject(frame.removePrefix("data: ").trim())
+                    .getJSONArray("choices").getJSONObject(0).getJSONObject("delta")
+                if (delta.has("content") && !delta.isNull("content")) delta.getString("content") else ""
+            }
+            assertEquals("Answer", offContent)
+            assertEquals(false, fixture.lastRequest!!.enableThinking)
         } finally {
             fixture.close()
         }

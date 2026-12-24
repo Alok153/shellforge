@@ -16,6 +16,7 @@ data class LiveHealth(
     val backend: String? = null,
     val backendNote: String? = null,
     val backendReason: String? = null,
+    val systemInfo: String? = null,
     val contextSize: Int = 0,
     val modelBytes: Long = 0L,
     val rssMb: Double = 0.0,
@@ -39,6 +40,8 @@ object LocalHealthProbe {
         }
         fun optStringOrNull(key: String): String? =
             if (!json.has(key) || json.isNull(key)) null else json.optString(key).trim().takeIf { it.isNotBlank() }
+        fun optDiagnosticOrNull(key: String): String? =
+            if (!json.has(key) || json.isNull(key)) null else json.optString(key).takeIf { it.isNotBlank() }
         return LiveHealth(
             loaded = json.optBoolean("loaded", false) || phase == "loaded",
             phase = phase,
@@ -46,8 +49,9 @@ object LocalHealthProbe {
             modelId = optStringOrNull("model_id"),
             modelName = optStringOrNull("model"),
             backend = optStringOrNull("backend"),
-            backendNote = optStringOrNull("backend_note"),
-            backendReason = optStringOrNull("backend_reason"),
+            backendNote = optDiagnosticOrNull("backend_note"),
+            backendReason = optDiagnosticOrNull("backend_reason"),
+            systemInfo = optDiagnosticOrNull("system_info"),
             contextSize = json.optInt("context_size", 0).coerceAtLeast(0),
             modelBytes = json.optLong("model_bytes", 0L).coerceAtLeast(0L),
             rssMb = json.optDouble("rss_mb", 0.0).let { if (it.isFinite() && it > 0.0) it else 0.0 },
@@ -117,6 +121,7 @@ object LocalStatusReconciler {
                 backend = health.backend?.takeIf { it.isNotBlank() } ?: stored.backend,
                 backendNote = health.backendNote?.takeIf { it.isNotBlank() } ?: stored.backendNote,
                 backendReason = health.backendReason?.takeIf { it.isNotBlank() } ?: stored.backendReason,
+                systemInfo = health.systemInfo?.takeIf { it.isNotBlank() } ?: stored.systemInfo,
                 contextSize = health.contextSize.takeIf { it > 0 } ?: stored.contextSize,
                 modelBytes = health.modelBytes.takeIf { it > 0L } ?: stored.modelBytes,
                 tokensPerSec = health.tokensPerSec.takeIf { it > 0.0 } ?: stored.tokensPerSec,
@@ -142,6 +147,7 @@ object LocalStatusReconciler {
                 engine = health.engine?.takeIf { it.isNotBlank() } ?: stored.engine,
                 modelId = health.modelId ?: stored.modelId,
                 modelName = health.modelName ?: stored.modelName,
+                systemInfo = health.systemInfo?.takeIf { it.isNotBlank() } ?: stored.systemInfo,
                 error = null,
                 errorDetails = null,
                 serverError = null,

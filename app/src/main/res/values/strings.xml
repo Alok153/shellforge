@@ -344,6 +344,8 @@
     <string name="update_ready">Version %1$s is downloaded and checked. Tap Install to update.</string>
     <string name="update_install">Install</string>
     <string name="update_allow_install">Allow ShellForge to install apps in the screen that opens, go back, then tap Install again.</string>
+    <string name="update_install_failed">Could not open the installer: %1$s. Allow ShellForge to install apps in Android Settings, then tap Install again.</string>
+    <string name="update_install_failed_generic">Could not open the installer. Allow ShellForge to install apps in Android Settings, then tap Install again.</string>
     <string name="update_whats_new">What\'s new</string>
     <string name="notify_browser_title">Your agent wants the browser</string>
     <string name="notify_browser_body">Tap to open ShellForge so it can use the browser.</string>
@@ -990,6 +992,11 @@
     <string name="local_models_telemetry_rss">:local_llm RSS %1$s</string>
     <string name="local_models_telemetry_moe">MoE Disk Streaming</string>
     <string name="local_models_backend_reason">Backend: %1$s</string>
+    <string name="local_models_details">Details</string>
+    <string name="local_models_details_title">Backend diagnostics</string>
+    <string name="local_models_thinking_mode">Thinking mode</string>
+    <string name="local_models_thinking_on">On · reasoning_content separated from the answer</string>
+    <string name="local_models_thinking_off">Off · prefills an empty think block, answers start clean</string>
     <string name="local_models_ready_mmproj">+mmproj</string>
     <string name="local_models_error_details">Error details: %1$s</string>
 

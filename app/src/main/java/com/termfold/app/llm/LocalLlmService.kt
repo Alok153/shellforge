@@ -87,6 +87,9 @@ class LocalLlmService : Service() {
             maxTokensForLoaded = {
                 (engineManager.currentConfig ?: pendingConfig)?.contextSize ?: 512
             },
+            defaultThinkingMode = {
+                (engineManager.currentConfig ?: pendingConfig)?.thinkingMode ?: true
+            },
         )
     }
 
@@ -398,6 +401,7 @@ class LocalLlmService : Service() {
             availableRamMb = availableRam,
             backendNote = backendNote,
             backendReason = backendReason,
+            systemInfo = stats?.systemInfo?.takeIf { it.isNotBlank() },
             moeStreaming = config?.moeStreaming ?: false,
             error = lastError?.message,
             errorDetails = lastError?.details?.takeIf { it.isNotBlank() },

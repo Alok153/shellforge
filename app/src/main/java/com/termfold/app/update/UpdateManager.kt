@@ -9,7 +9,9 @@ import android.provider.Settings
 import android.util.Log
 import androidx.core.content.FileProvider
 import com.termfold.app.BuildConfig
+import com.termfold.app.R
 import com.termfold.app.core.EnvVault
+import com.termfold.app.llm.LocalLlmErrors
 import com.termfold.app.shell.ShellPaths
 import java.io.File
 import java.io.IOException
@@ -75,7 +77,13 @@ object UpdateManager {
         data class Downloading(val release: Release, val fraction: Float) : State
 
         /** [needsPermission] is set when Android first has to be told that this app may install. */
-        data class Ready(val release: Release, val file: File, val needsPermission: Boolean = false) : State
+        data class Ready(
+            val release: Release,
+            val file: File,
+            val needsPermission: Boolean = false,
+            /** Actionable install-launch failure shown in Updates instead of crashing the app. */
+            val installError: String? = null,
+        ) : State
         data class Failed(val message: String) : State
     }
 
@@ -179,25 +187,104 @@ object UpdateManager {
         }
     }
 
+    /**
+     * Exact route for any `PackageInstaller` / Android 14+ `PendingIntent` callback we ever need:
+     * an explicit package + receiver class, never an implicit action Intent. Kept pure for JVM tests.
+     */
+    internal data class ExplicitCallbackTarget(
+        val packageName: String,
+        val receiverClass: String,
+    )
+
+    internal fun explicitCallbackTarget(
+        packageName: String,
+        receiverClass: String,
+    ): ExplicitCallbackTarget {
+        val pkg = packageName.trim()
+        val cls = receiverClass.trim()
+        require(pkg.isNotEmpty()) { "callback packageName must not be blank" }
+        require(cls.isNotEmpty()) { "callback receiverClass must not be blank" }
+        return ExplicitCallbackTarget(pkg, cls)
+    }
+
+    /**
+     * Builds the explicit callback Intent used with `PendingIntent` (including `FLAG_MUTABLE` on
+     * Android 14–17). Android requires the exact package and receiver class, never only an action.
+     */
+    internal fun explicitCallbackIntent(packageName: String, receiverClass: String): Intent {
+        val target = explicitCallbackTarget(packageName, receiverClass)
+        return Intent()
+            .setPackage(target.packageName)
+            .setClassName(target.packageName, target.receiverClass)
+    }
+
+    /** The dedicated FileProvider authority for downloaded update APKs. */
+    internal fun fileProviderAuthority(packageName: String = BuildConfig.APPLICATION_ID): String =
+        "$packageName.fileprovider"
+
+    /** Android 8+ requires the per-app "install unknown apps" grant before launching an APK. */
+    internal fun installPermissionRequired(sdkInt: Int, canRequestPackageInstalls: Boolean): Boolean =
+        sdkInt >= Build.VERSION_CODES.O && !canRequestPackageInstalls
+
+    /** `ACTION_VIEW` flags for the update APK URI: read grant + new task. */
+    internal fun installViewFlags(): Int =
+        Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK
+
     /** Hands the downloaded APK to Android's installer, which asks the user to confirm. */
     fun install(context: Context) {
         val ready = _state.value as? State.Ready ?: return
         val app = context.applicationContext
-        if (Build.VERSION.SDK_INT >= 26 && !app.packageManager.canRequestPackageInstalls()) {
-            // Android keeps a per-app switch for installing; send the user to it once.
-            _state.value = ready.copy(needsPermission = true)
-            app.startActivity(
-                Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${app.packageName}"))
-                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        val needsPermission = try {
+            installPermissionRequired(
+                Build.VERSION.SDK_INT,
+                app.packageManager.canRequestPackageInstalls(),
             )
+        } catch (t: Throwable) {
+            Log.w(TAG, "Install permission check failed", t)
+            _state.value = ready.copy(installError = installFailureMessage(app, t))
             return
         }
-        val uri = FileProvider.getUriForFile(app, "${app.packageName}.files", ready.file)
-        val intent = Intent(Intent.ACTION_VIEW)
-            .setDataAndType(uri, "application/vnd.android.package-archive")
-            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
-        app.startActivity(intent)
-        _state.value = ready.copy(needsPermission = false)
+        if (needsPermission) {
+            // Android keeps a per-app switch for installing; send the user to it once.
+            _state.value = ready.copy(needsPermission = true, installError = null)
+            try {
+                val settingsIntent = Intent(
+                    Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                    Uri.parse("package:${context.packageName}"),
+                ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                app.startActivity(settingsIntent)
+            } catch (t: Throwable) {
+                Log.w(TAG, "Unknown-sources settings launch failed", t)
+                _state.value = ready.copy(
+                    needsPermission = true,
+                    installError = installFailureMessage(app, t),
+                )
+            }
+            return
+        }
+        try {
+            val uri = FileProvider.getUriForFile(app, fileProviderAuthority(context.packageName), ready.file)
+            val intent = Intent(Intent.ACTION_VIEW)
+                .setDataAndType(uri, "application/vnd.android.package-archive")
+                .addFlags(installViewFlags())
+            app.startActivity(intent)
+            _state.value = ready.copy(needsPermission = false, installError = null)
+        } catch (t: Throwable) {
+            Log.w(TAG, "APK installer launch failed", t)
+            _state.value = ready.copy(
+                needsPermission = false,
+                installError = installFailureMessage(app, t),
+            )
+        }
+    }
+
+    private fun installFailureMessage(app: Context, error: Throwable): String {
+        val detail = LocalLlmErrors.sanitizeText(error.message).take(160)
+        return if (detail.isBlank()) {
+            app.getString(R.string.update_install_failed_generic)
+        } else {
+            app.getString(R.string.update_install_failed, detail)
+        }
     }
 
     private fun latestKnown(context: Context): Release? {

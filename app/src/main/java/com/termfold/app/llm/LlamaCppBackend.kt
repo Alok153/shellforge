@@ -8,6 +8,30 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.withContext
 
+/** Exact argument set passed from Kotlin to `LlamaBridge.nativeLoad` (pure, JVM-testable). */
+internal data class LlamaCppNativeCall(
+    val modelPath: String,
+    val nCtx: Int,
+    val nThreads: Int,
+    val nThreadsBatch: Int,
+    val nBatch: Int,
+    val nUbatch: Int,
+    val nGpuLayers: Int,
+    val nCpuMoe: Int,
+    val useMmap: Boolean,
+    val kvTypeK: Int,
+    val kvTypeV: Int,
+    val flashAttn: Int,
+    val moeStreaming: Boolean,
+    val moeCacheBytes: Long,
+    val moeCacheCpuShare: Float,
+    val openClRequested: Boolean,
+    val moeTensorPattern: String?,
+    val cacheReuse: Int,
+    val cacheRamMib: Int,
+    val nativeLibraryDir: String,
+)
+
 /**
  * llama.cpp backend using the bundled ARM64 runtime (`libllama.so`) and its JNI bridge.
  *
@@ -18,7 +42,9 @@ import kotlinx.coroutines.withContext
  * MoE disk streaming keeps routed experts in mmap/CPU storage, and prompt KV prefix reuse is
  * enabled by default (`cacheReuse = 256`, `cacheRamMib = 1024`).
  */
-class LlamaCppBackend : LocalEngineBackend {
+class LlamaCppBackend(
+    private val nativeLibraryDir: String = "",
+) : LocalEngineBackend {
 
     override val engine: EngineKind = EngineKind.LLAMA_CPP
 
@@ -48,23 +74,30 @@ class LlamaCppBackend : LocalEngineBackend {
     @Volatile
     private var resolvedGpuLayers: Int = 0
 
+    @Volatile
+    private var backendReason: String = ""
+
+    @Volatile
+    private var systemInfo: String = ""
+
     override suspend fun load(config: LoadConfig) {
         withContext(Dispatchers.IO) {
             unload()
-            val native = LlamaConfigBuilder.build(config)
+            val native = nativeCall(config, nativeLibraryDir)
             val h = try {
                 LlamaBridge.nativeLoad(
                     modelPath = native.modelPath,
-                    nCtx = native.contextSize,
-                    nThreads = native.threads,
-                    nBatch = native.batch,
-                    nUbatch = native.ubatch,
-                    nGpuLayers = native.gpuLayers,
-                    nCpuMoe = native.nCpuMoeLayers,
+                    nCtx = native.nCtx,
+                    nThreads = native.nThreads,
+                    nThreadsBatch = native.nThreadsBatch,
+                    nBatch = native.nBatch,
+                    nUbatch = native.nUbatch,
+                    nGpuLayers = native.nGpuLayers,
+                    nCpuMoe = native.nCpuMoe,
                     useMmap = native.useMmap,
                     kvTypeK = native.kvTypeK,
                     kvTypeV = native.kvTypeV,
-                    flashAttn = native.flashAttention,
+                    flashAttn = native.flashAttn,
                     moeStreaming = native.moeStreaming,
                     moeCacheBytes = native.moeCacheBytes,
                     moeCacheCpuShare = native.moeCacheCpuShare,
@@ -72,6 +105,7 @@ class LlamaCppBackend : LocalEngineBackend {
                     moeTensorPattern = native.moeTensorPattern,
                     cacheReuse = native.cacheReuse,
                     cacheRamMib = native.cacheRamMib,
+                    nativeLibraryDir = native.nativeLibraryDir,
                 )
             } catch (t: Throwable) {
                 throw IllegalStateException(
@@ -84,6 +118,8 @@ class LlamaCppBackend : LocalEngineBackend {
                 .ifBlank { "CPU" }
             val note = runCatching { LlamaBridge.nativeBackendNote(h) }.getOrDefault("")
             val gpuLayers = runCatching { LlamaBridge.nativeResolvedGpuLayers(h) }.getOrDefault(0)
+            val reason = runCatching { LlamaBridge.nativeBackendReason(h) }.getOrDefault("")
+            val info = runCatching { LlamaBridge.nativeSystemInfo() }.getOrDefault("")
             synchronized(lock) {
                 handle = h
                 loaded = config
@@ -93,6 +129,8 @@ class LlamaCppBackend : LocalEngineBackend {
                 backendLabel = label
                 backendNote = note
                 resolvedGpuLayers = gpuLayers
+                backendReason = reason
+                systemInfo = info
             }
         }
     }
@@ -115,6 +153,8 @@ class LlamaCppBackend : LocalEngineBackend {
             backendLabel = "CPU"
             backendNote = ""
             resolvedGpuLayers = 0
+            backendReason = ""
+            systemInfo = ""
         }
     }
 
@@ -134,8 +174,19 @@ class LlamaCppBackend : LocalEngineBackend {
         val adapted = OpenAiProtocol.adaptMessages(request)
         val roles = adapted.map { it.role }.toTypedArray()
         val contents = adapted.map { it.content }.toTypedArray()
-        val prompt = LlamaBridge.nativeApplyChatTemplate(h, "", roles, contents, true)
+        val templated = LlamaBridge.nativeApplyChatTemplate(h, "", roles, contents, true)
+        val enableThinking = request.enableThinking ?: loaded?.thinkingMode ?: true
+        val prompt = OpenAiProtocol.adaptThinkingPrompt(
+            prompt = templated,
+            enableThinking = enableThinking,
+            modelHint = listOfNotNull(
+                loaded?.modelName,
+                loaded?.modelId,
+                loaded?.modelPath,
+            ).joinToString(" "),
+        )
         if (prompt.isBlank()) throw IllegalStateException("llama.cpp produced an empty prompt")
+        val startsInsideThink = enableThinking && OpenAiProtocol.promptEndsInOpenThink(prompt)
 
         val started = LlamaBridge.nativeStart(
             handle = h,
@@ -153,6 +204,9 @@ class LlamaCppBackend : LocalEngineBackend {
             )
         }
         updatePrefillRate(h)
+        // Qwen3.5's ON template ends with an open think tag, so the model's first tokens are
+        // already reasoning. Re-emit the opener so the protocol splitter can route them cleanly.
+        if (startsInsideThink) emit("<think>")
         var emittedTokens = 0L
         var cancelled = false
         try {
@@ -244,12 +298,44 @@ class LlamaCppBackend : LocalEngineBackend {
             decodeTokensPerSec = decodeTokensPerSec,
             backendLabel = backendLabel,
             backendNote = backendNote.ifBlank { null },
-            backendReason = BackendReason.from(
-                engine = EngineKind.LLAMA_CPP,
-                label = backendLabel,
-                note = backendNote.ifBlank { null },
-                requested = cfg?.backend,
-            ),
+            backendReason = backendReason.ifBlank {
+                BackendReason.from(
+                    engine = EngineKind.LLAMA_CPP,
+                    label = backendLabel,
+                    note = backendNote.ifBlank { null },
+                    requested = cfg?.backend,
+                ).orEmpty()
+            }.ifBlank { null },
+            systemInfo = systemInfo.ifBlank { null },
         )
+    }
+
+    companion object {
+        /** Builds the exact native runtime contract (threads/batches/KV/OpenCL/library dir). */
+        internal fun nativeCall(config: LoadConfig, nativeLibraryDir: String): LlamaCppNativeCall {
+            val native = LlamaConfigBuilder.build(config)
+            return LlamaCppNativeCall(
+                modelPath = native.modelPath,
+                nCtx = native.contextSize,
+                nThreads = native.threads,
+                nThreadsBatch = native.threadsBatch,
+                nBatch = native.batch,
+                nUbatch = native.ubatch,
+                nGpuLayers = native.gpuLayers,
+                nCpuMoe = native.nCpuMoeLayers,
+                useMmap = native.useMmap,
+                kvTypeK = native.kvTypeK,
+                kvTypeV = native.kvTypeV,
+                flashAttn = native.flashAttention,
+                moeStreaming = native.moeStreaming,
+                moeCacheBytes = native.moeCacheBytes,
+                moeCacheCpuShare = native.moeCacheCpuShare,
+                openClRequested = native.openClRequested,
+                moeTensorPattern = native.moeTensorPattern,
+                cacheReuse = native.cacheReuse,
+                cacheRamMib = native.cacheRamMib,
+                nativeLibraryDir = nativeLibraryDir,
+            )
+        }
     }
 }

@@ -162,7 +162,13 @@ class LiteRtLmBackend(
         check(eng != null) { "No local LiteRT-LM model is loaded" }
         val cfg = loaded
         val adapted = OpenAiProtocol.adaptMessages(request)
-        val prompt = OpenAiProtocol.toSinglePrompt(adapted, cfg?.modelPath.orEmpty())
+        val enableThinking = request.enableThinking ?: cfg?.thinkingMode ?: true
+        val prompt = OpenAiProtocol.adaptThinkingPrompt(
+            prompt = OpenAiProtocol.toSinglePrompt(adapted, cfg?.modelPath.orEmpty()),
+            enableThinking = enableThinking,
+            modelHint = "${cfg?.modelName.orEmpty()} ${cfg?.modelId.orEmpty()} ${cfg?.modelPath.orEmpty()}",
+        )
+        val startsInsideThink = enableThinking && OpenAiProtocol.promptEndsInOpenThink(prompt)
         val inputs = ArrayList<InputData>()
         for (encoded in request.imagesBase64) {
             val bytes = runCatching { Base64.decode(encoded, Base64.DEFAULT) }.getOrNull()
@@ -190,6 +196,7 @@ class LiteRtLmBackend(
             )
         }
         activeSession = session
+        if (startsInsideThink) send("<think>")
 
         val finished = AtomicBoolean(false)
         val turnStartNs = AtomicLong(System.nanoTime())

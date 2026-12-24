@@ -11,6 +11,7 @@ data class LlamaNativeConfig(
     val modelPath: String,
     val contextSize: Int,
     val threads: Int,
+    val threadsBatch: Int,
     val batch: Int,
     val ubatch: Int,
     val gpuLayers: Int,
@@ -56,6 +57,9 @@ object LlamaConfigBuilder {
     const val FLASH_ATTN_ENABLED = 1
     const val MOE_EXPERT_PATTERN = "\\.ffn_(up|down|gate|gate_up)_(ch|)exps"
     const val DEFAULT_GPU_THREADS = 4
+    const val DEFAULT_THREADS_BATCH = 6
+    const val DEFAULT_BATCH = 512
+    const val DEFAULT_UBATCH = 256
     const val DEFAULT_CACHE_REUSE = 256
     const val DEFAULT_CACHE_RAM_MIB = 1024
     const val DEFAULT_MOE_CACHE_MIB = 512
@@ -88,19 +92,9 @@ object LlamaConfigBuilder {
             config.backend == BackendPreference.HYBRID ||
             config.backend == BackendPreference.AUTO
         val gpuMode = config.backend == BackendPreference.GPU || config.backend == BackendPreference.HYBRID
-        // GPU / hybrid modes default to 4 CPU helper threads and f16 KV caches. An explicit q4_0
-        // or f16 choice is honoured; the generic default q8_0 for CPU becomes f16 on GPU.
-        val threads = if (gpuMode) {
-            config.threads.coerceIn(1, 16).let { chosen ->
-                if (chosen == Runtime.getRuntime().availableProcessors().coerceIn(2, 8)) {
-                    DEFAULT_GPU_THREADS
-                } else {
-                    chosen
-                }
-            }
-        } else {
-            config.threads.coerceIn(1, 16)
-        }
+        // Default to 4 CPU threads across every mode; the JNI bridge uses 6 batch threads,
+        // n_batch=512 / n_ubatch=256, mmap without mlock and prompt KV prefix reuse.
+        val threads = config.threads.coerceIn(1, 16)
         val requestedKv = config.kvCacheType.trim().lowercase()
         val effectiveKvName = if (gpuMode && (requestedKv.isBlank() || requestedKv == "q8_0" || requestedKv == "q8")) {
             "f16"
@@ -108,6 +102,7 @@ object LlamaConfigBuilder {
             config.kvCacheType
         }
         val kv = kvType(effectiveKvName)
+        val threadsBatch = if (gpuMode) DEFAULT_THREADS_BATCH else maxOf(threads, DEFAULT_THREADS_BATCH).coerceAtMost(16)
         val moe = config.nCpuMoe.coerceIn(0, 128)
         val streaming = config.moeStreaming
         val moeActive = moe > 0 || streaming || config.isMoe ||
@@ -123,8 +118,9 @@ object LlamaConfigBuilder {
             modelPath = config.modelPath,
             contextSize = ctx,
             threads = threads,
-            batch = minOf(512, ctx),
-            ubatch = minOf(512, ctx),
+            threadsBatch = threadsBatch.coerceIn(1, 16),
+            batch = minOf(DEFAULT_BATCH, ctx),
+            ubatch = minOf(DEFAULT_UBATCH, ctx),
             // Negative means all layers when OpenCL is active; the JNI bridge forces 0 (CPU)
             // when no OpenCL ICD/vendor library is present or model load fails on the GPU path.
             gpuLayers = if (wantsGpu) -1 else 0,

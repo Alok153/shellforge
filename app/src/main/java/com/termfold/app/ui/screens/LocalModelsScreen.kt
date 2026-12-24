@@ -39,6 +39,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -53,6 +54,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
@@ -87,6 +89,7 @@ import com.termfold.app.llm.ModelFamilyGroup
 import com.termfold.app.llm.ModelFamilyGrouping
 import com.termfold.app.llm.MoeDetector
 import com.termfold.app.llm.NpuRuntime
+import com.termfold.app.llm.OpenAiProtocol
 import com.termfold.app.llm.OpenClRuntime
 import com.termfold.app.llm.PreflightGuard
 import com.termfold.app.llm.PreflightRequest
@@ -861,6 +864,7 @@ fun LocalModelsScreen(
                 moeCacheMib = 512,
                 cacheReuse = 256,
                 cacheRamMib = 1024,
+                thinkingMode = true,
             ),
         )
     }
@@ -1240,7 +1244,7 @@ fun LocalModelsScreen(
                             onDownload = { c, variant, includeVision ->
                                 downloadVariants(c, variant, includeVision)
                             },
-                            onLoad = { entry, c, includeVision, contextSize, backend, precision, nCpuMoe, moeStreaming, isMoe, moeCacheMib ->
+                            onLoad = { entry, c, includeVision, contextSize, backend, precision, nCpuMoe, moeStreaming, isMoe, moeCacheMib, thinkingMode ->
                                 loadConfig(
                                     entry,
                                     entry.toLoadConfig(
@@ -1260,6 +1264,7 @@ fun LocalModelsScreen(
                                         moeCacheMib = moeCacheMib,
                                         cacheReuse = 256,
                                         cacheRamMib = 1024,
+                                        thinkingMode = thinkingMode,
                                     ),
                                 )
                             },
@@ -1641,6 +1646,10 @@ private fun ActiveModelCard(
     }
     val busy = status.phase == "loading" || status.phase == "unloading"
     val modelError = status.errorReport()
+    var showBackendDetails by remember(status.modelId) { mutableStateOf(false) }
+    val hasBackendDetails = !status.systemInfo.isNullOrBlank() ||
+        !status.backendReason.isNullOrBlank() ||
+        !status.backendNote.isNullOrBlank()
     val backendText = status.backend?.takeIf { it.isNotBlank() } ?: "CPU"
     val backendReason = status.resolvedBackendReason()?.takeIf { it.isNotBlank() }
     val rssText = stringResource(
@@ -1826,6 +1835,13 @@ private fun ActiveModelCard(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
+            if (hasBackendDetails) {
+                Spacer(Modifier.width(6.dp))
+                PillButton(
+                    label = stringResource(R.string.local_models_details),
+                    onClick = { showBackendDetails = true },
+                )
+            }
             Spacer(Modifier.width(6.dp))
             PillButton(
                 label = stringResource(
@@ -1890,6 +1906,80 @@ private fun ActiveModelCard(
             }
         }
     }
+    if (showBackendDetails) {
+        BackendDetailsDialog(status = status, onDismiss = { showBackendDetails = false })
+    }
+}
+
+@Composable
+private fun BackendDetailsDialog(
+    status: EngineStatus,
+    onDismiss: () -> Unit,
+) {
+    val context = LocalContext.current
+    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+    var copied by remember(status.backendReason, status.systemInfo) { mutableStateOf(false) }
+    val detailText = remember(status.backend, status.backendReason, status.backendNote, status.systemInfo) {
+        buildString {
+            append("Backend: ").append(status.backend?.takeIf { it.isNotBlank() } ?: "CPU")
+            status.backendReason?.takeIf { it.isNotBlank() }?.let {
+                append("\nBackend reason:\n").append(it)
+            }
+            status.backendNote?.takeIf { it.isNotBlank() }?.let {
+                append("\nBackend note:\n").append(it)
+            }
+            status.systemInfo?.takeIf { it.isNotBlank() }?.let {
+                append("\nSystem info:\n").append(it)
+            }
+        }
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = Palette.CardElevated,
+        shape = RoundedCornerShape(20.dp),
+        title = {
+            Text(
+                text = stringResource(R.string.local_models_details_title),
+                style = MaterialTheme.typography.titleMedium,
+                color = Palette.Text,
+            )
+        },
+        text = {
+            Column(
+                modifier = Modifier
+                    .heightIn(max = 320.dp)
+                    .verticalScroll(rememberScrollState()),
+            ) {
+                Text(
+                    text = detailText,
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontFamily = Mono,
+                        fontSize = 10.sp,
+                        lineHeight = 15.sp,
+                    ),
+                    color = Palette.TextDim,
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                clipboard?.setPrimaryClip(ClipData.newPlainText("ShellForge backend diagnostics", detailText))
+                copied = true
+            }) {
+                Text(
+                    text = stringResource(
+                        if (copied) R.string.local_models_error_copied else R.string.local_models_error_copy_log,
+                    ),
+                    color = Palette.Accent,
+                )
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(stringResource(R.string.local_models_error_close), color = Palette.TextDim)
+            }
+        },
+    )
 }
 
 @Composable
@@ -2242,7 +2332,7 @@ private fun FamilyModelCard(
     downloadProgress: (LocalModelCatalogEntry, LocalModelVariant) -> Float?,
     downloadError: (LocalModelCatalogEntry, LocalModelVariant) -> LocalLlmError?,
     onDownload: (LocalModelCatalogEntry, LocalModelVariant, Boolean) -> Unit,
-    onLoad: (LocalModelEntry, LocalModelCatalogEntry, Boolean, Int, BackendPreference, String, Int, Boolean, Boolean, Int) -> Unit,
+    onLoad: (LocalModelEntry, LocalModelCatalogEntry, Boolean, Int, BackendPreference, String, Int, Boolean, Boolean, Int, Boolean) -> Unit,
     onUnload: () -> Unit,
     onDelete: (LocalModelEntry) -> Unit,
 ) {
@@ -2283,6 +2373,10 @@ private fun FamilyModelCard(
     var moeCacheMib by rememberSaveable(group.key) { mutableStateOf(512) }
     var precision by rememberSaveable(group.key) { mutableStateOf("low") }
     var tuneExpanded by rememberSaveable(group.key) { mutableStateOf(false) }
+    var thinkingMode by rememberSaveable(group.key) { mutableStateOf(true) }
+    val supportsThinking = remember(card.id, card.name, card.family, group.family, group.key) {
+        OpenAiProtocol.supportsThinkingMode(card.id, card.name, card.family, group.family, group.key)
+    }
     var contextSize by rememberSaveable(card.id) {
         mutableStateOf(card.defaultContext.coerceIn(2048, 16384))
     }
@@ -2687,6 +2781,7 @@ private fun FamilyModelCard(
                                 moeStreaming,
                                 isMoe,
                                 if (isMoe) moeCacheMib else 0,
+                                if (supportsThinking) thinkingMode else true,
                             )
                         },
                     )
@@ -2859,6 +2954,42 @@ private fun FamilyModelCard(
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
+
+                if (supportsThinking) {
+                    Spacer(Modifier.height(7.dp))
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable { thinkingMode = !thinkingMode }
+                            .padding(vertical = 1.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = stringResource(R.string.local_models_thinking_mode),
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                                color = Palette.Text,
+                                maxLines = 1,
+                            )
+                            Text(
+                                text = stringResource(
+                                    if (thinkingMode) R.string.local_models_thinking_on
+                                    else R.string.local_models_thinking_off,
+                                ),
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
+                                color = Palette.TextFaint,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        Switch(
+                            checked = thinkingMode,
+                            onCheckedChange = { thinkingMode = it },
+                            modifier = Modifier.scale(0.8f),
+                        )
+                    }
+                }
 
                 if (card.engine == EngineKind.MNN) {
                     Spacer(Modifier.height(8.dp))

@@ -202,6 +202,34 @@ class LocalLlmErrorsTest {
     }
 
     @Test
+    fun `exact OpenCL backend diagnostics are preserved by sanitizer and status sanitization`() {
+        val diagnostics = listOf(
+            "OpenCL not compiled in",
+            "libOpenCL.so: dlopen failed: library \"libOpenCL.so\" not found",
+            "libOpenCL_adreno.so: dlsym failure: undefined symbol: clGetPlatformIDs",
+            "/vendor/lib64/libOpenCL.so: clGetPlatformIDs failed: CL_INVALID_PLATFORM (-1001)",
+            "Adreno OpenCL active · Adreno (TM) 830 · GGML_OPENCL_ADRENO_XMEM_GEMM=1",
+        )
+        for (line in diagnostics) {
+            assertEquals(line, LocalLlmErrors.sanitizeDetails(line))
+            val status = EngineStatus(
+                phase = "error",
+                error = "Could not load Qwen3.5-4B. ${LocalLlmErrors.GPU_REASON}",
+                errorDetails = line,
+                backend = "CPU",
+                backendReason = line,
+                systemInfo = "CPU : ARMv8.2 = 1 | OpenCL : Adreno (TM) 830 = 1",
+            ).sanitized()
+            assertEquals(line, status.backendReason)
+            assertEquals("CPU : ARMv8.2 = 1 | OpenCL : Adreno (TM) 830 = 1", status.systemInfo)
+            assertTrue(status.errorDetails.orEmpty().contains(line))
+        }
+        val systemInfo = "CPU : ARMv8.2+dotprod+i8mm = 1 | OpenCL : Adreno (TM) 830 = 1 | GGML_OPENCL_ADRENO_XMEM_GEMM=1"
+        val status = EngineStatus(phase = "error", systemInfo = systemInfo).sanitized()
+        assertEquals(systemInfo, status.systemInfo)
+    }
+
+    @Test
     fun `stopped by Android status message stays user friendly`() {
         val status = EngineStatus(
             phase = "stopped",

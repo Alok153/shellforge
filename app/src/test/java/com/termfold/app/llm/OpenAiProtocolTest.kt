@@ -327,4 +327,202 @@ class OpenAiProtocolTest {
         assertEquals("{}", OpenAiProtocol.argumentsObject("").toString())
         assertEquals("a.kt", OpenAiProtocol.argumentsObject("{\"path\":\"a.kt\"}")!!.getString("path"))
     }
+
+    @Test
+    fun `parseRequest reads thinking overrides from top level and chat_template_kwargs`() {
+        fun parse(extra: (JSONObject) -> Unit): GenerationRequest {
+            val body = JSONObject().put(
+                "messages",
+                JSONArray().put(JSONObject().put("role", "user").put("content", "Think")),
+            )
+            extra(body)
+            return OpenAiProtocol.parseRequest(body)
+        }
+        assertNull(parse { }.enableThinking)
+        assertEquals(false, parse { it.put("enable_thinking", false) }.enableThinking)
+        assertEquals(true, parse { it.put("enable_thinking", true) }.enableThinking)
+        assertEquals(false, parse { it.put("enable_thinking", 0) }.enableThinking)
+        assertEquals(
+            false,
+            parse { it.put("chat_template_kwargs", JSONObject().put("enable_thinking", false)) }.enableThinking,
+        )
+        assertEquals(
+            true,
+            parse { it.put("chat_template_kwargs", JSONObject().put("enable_thinking", "true")) }.enableThinking,
+        )
+        assertEquals(
+            "top-level enable_thinking wins over chat_template_kwargs",
+            true,
+            parse {
+                it.put("enable_thinking", true)
+                    .put("chat_template_kwargs", JSONObject().put("enable_thinking", false))
+            }.enableThinking,
+        )
+        assertEquals(
+            false,
+            parse {
+                it.put("enable_thinking", false)
+                    .put("chat_template_kwargs", JSONObject().put("enable_thinking", true))
+            }.enableThinking,
+        )
+        assertNull(parse { it.put("enable_thinking", JSONObject.NULL) }.enableThinking)
+        assertNull(
+            parse { it.put("chat_template_kwargs", JSONObject().put("other", false)) }.enableThinking,
+        )
+    }
+
+    @Test
+    fun `supportsThinkingMode identifies Qwen3 and Qwen3_5 families`() {
+        assertTrue(OpenAiProtocol.supportsThinkingMode("Qwen3-4B"))
+        assertTrue(OpenAiProtocol.supportsThinkingMode("Qwen3.5-4B-Instruct"))
+        assertTrue(OpenAiProtocol.supportsThinkingMode("qwen3_8b"))
+        assertTrue(OpenAiProtocol.supportsThinkingMode("org/model", "Qwen3.5 4B GGUF"))
+        assertFalse(OpenAiProtocol.supportsThinkingMode("Qwen2.5-7B"))
+        assertFalse(OpenAiProtocol.supportsThinkingMode("Llama-3.1-8B"))
+        assertFalse(OpenAiProtocol.supportsThinkingMode("qwen-local"))
+        assertFalse(OpenAiProtocol.supportsThinkingMode())
+    }
+
+    @Test
+    fun `off thinking mode prefills an empty think block and detects open prefills`() {
+        val assistant = "<|im_start|>assistant\n"
+        val expectedOff = "<|im_start|>assistant\n<think>\n\n</think>\n\n"
+        assertEquals(
+            expectedOff,
+            OpenAiProtocol.adaptThinkingPrompt(assistant, enableThinking = false, modelHint = "Qwen3.5-4B"),
+        )
+        assertEquals(
+            expectedOff,
+            OpenAiProtocol.adaptThinkingPrompt(
+                "<|im_start|>assistant\n<think>\n",
+                enableThinking = false,
+                modelHint = "Qwen3-4B GGUF qwen3",
+            ),
+        )
+        val alreadyOff = OpenAiProtocol.adaptThinkingPrompt(expectedOff, false, "Qwen3-4B")
+        assertEquals(expectedOff, alreadyOff)
+        val onPrompt = assistant + "<think>\n"
+        assertEquals(onPrompt, OpenAiProtocol.adaptThinkingPrompt(onPrompt, true, "Qwen3.5-4B"))
+        assertEquals(
+            "non-thinking models are left untouched",
+            assistant,
+            OpenAiProtocol.adaptThinkingPrompt(assistant, enableThinking = false, modelHint = "Llama-3.1"),
+        )
+        assertTrue(OpenAiProtocol.promptEndsInOpenThink("<|im_start|>assistant\n<think>\n"))
+        assertTrue(OpenAiProtocol.promptEndsInOpenThink("<|im_start|>assistant\n<think>"))
+        assertFalse(OpenAiProtocol.promptEndsInOpenThink(assistant))
+        assertFalse(OpenAiProtocol.promptEndsInOpenThink("...assistant\n<think>\n\n</think>\n\n"))
+    }
+
+    @Test
+    fun `splitThinking separates tags implicit reasoning unclosed and multiple blocks`() {
+        val text = "  <think>\nPlan step one\n</think>\n\nFinal answer  "
+        val on = OpenAiProtocol.splitThinking(text, separateReasoning = true)
+        assertEquals("Plan step one", on.reasoningContent)
+        assertEquals("Final answer", on.content)
+        val off = OpenAiProtocol.splitThinking(text, separateReasoning = false)
+        assertEquals("", off.reasoningContent)
+        assertEquals("Final answer", off.content)
+
+        val implicit = OpenAiProtocol.splitThinking("reasoning only</think>answer")
+        assertEquals("reasoning only", implicit.reasoningContent)
+        assertEquals("answer", implicit.content)
+
+        val unclosed = OpenAiProtocol.splitThinking("<think>still thinking")
+        assertEquals("still thinking", unclosed.reasoningContent)
+        assertEquals("", unclosed.content)
+
+        val multiple = OpenAiProtocol.splitThinking(
+            "<think>first</think>middle<thinking>second</thinking>tail",
+            separateReasoning = true,
+        )
+        assertEquals("first\n\nsecond", multiple.reasoningContent)
+        assertEquals("middletail", multiple.content)
+
+        val plain = OpenAiProtocol.splitThinking("Just an answer")
+        assertEquals("", plain.reasoningContent)
+        assertEquals("Just an answer", plain.content)
+    }
+
+    @Test
+    fun `route and completion JSON expose reasoning_content only when thinking is on`() {
+        val request = GenerationRequest(
+            messages = listOf(ChatMessage("user", "Solve it")),
+            enableThinking = true,
+        )
+        val routed = OpenAiProtocol.route(request, "<think>Plan</think>\nAnswer")
+        assertEquals("Plan", routed.reasoningContent)
+        assertEquals("Answer", routed.content)
+        val json = JSONObject(OpenAiProtocol.completionJson("id", 100L, "qwen3", routed, 5, 7))
+        val message = json.getJSONArray("choices").getJSONObject(0).getJSONObject("message")
+        assertEquals("Answer", message.getString("content"))
+        assertEquals("Plan", message.getString("reasoning_content"))
+
+        val events = OpenAiProtocol.streamEventsForRouted("id", 4L, "qwen3", routed)
+        assertEquals(4, events.size)
+        val reasoningChunk = JSONObject(events[0].removePrefix("data: ").trim())
+        val reasoningDelta = reasoningChunk.getJSONArray("choices").getJSONObject(0).getJSONObject("delta")
+        assertEquals("assistant", reasoningDelta.getString("role"))
+        assertEquals("Plan", reasoningDelta.getString("reasoning_content"))
+        assertFalse(reasoningDelta.has("content"))
+        val contentChunk = JSONObject(events[1].removePrefix("data: ").trim())
+        val contentDelta = contentChunk.getJSONArray("choices").getJSONObject(0).getJSONObject("delta")
+        assertEquals("Answer", contentDelta.getString("content"))
+        assertFalse(contentDelta.has("reasoning_content"))
+
+        val offRequest = request.copy(enableThinking = false)
+        val offRouted = OpenAiProtocol.route(offRequest, "<think>Plan</think>\nAnswer")
+        assertEquals("", offRouted.reasoningContent)
+        assertEquals("Answer", offRouted.content)
+        val offJson = JSONObject(OpenAiProtocol.completionJson("id", 100L, "qwen3", offRouted, 5, 7))
+        val offMessage = offJson.getJSONArray("choices").getJSONObject(0).getJSONObject("message")
+        assertEquals("Answer", offMessage.getString("content"))
+        assertFalse(offMessage.has("reasoning_content"))
+        val offEvents = OpenAiProtocol.streamEventsForRouted("id", 4L, "qwen3", offRouted)
+        assertEquals(3, offEvents.size)
+        assertFalse(offEvents.joinToString("").contains("reasoning_content"))
+    }
+
+    @Test
+    fun `stream splitter separates explicit tags across chunks and trims edges`() {
+        val splitter = OpenAiProtocol.ThinkingStreamSplitter(separateReasoning = true)
+        val parts = ArrayList<StreamTextPart>()
+        listOf("<thi", "nk>rea", "son</thi", "nk>\nAns", "wer").forEach { chunk ->
+            parts += splitter.feed(chunk)
+        }
+        parts += splitter.finish()
+        val reasoning = parts.filter { it.reasoning }.joinToString("") { it.text }
+        val content = parts.filterNot { it.reasoning }.joinToString("") { it.text }
+        assertEquals("reason", reasoning)
+        assertEquals("Answer", content)
+        assertEquals(
+            listOf(StreamTextPart("hello", reasoning = false)),
+            OpenAiProtocol.ThinkingStreamSplitter(separateReasoning = true).feed("hello"),
+        )
+    }
+
+    @Test
+    fun `stream splitter handles implicit leading reasoning and leading whitespace`() {
+        val splitter = OpenAiProtocol.ThinkingStreamSplitter(separateReasoning = true)
+        val parts = ArrayList<StreamTextPart>()
+        parts += splitter.feed("Implicit plan</thi")
+        parts += splitter.feed("nk>\nVisible answer")
+        parts += splitter.finish()
+        assertEquals("Implicit plan", parts.filter { it.reasoning }.joinToString("") { it.text }.trim())
+        assertEquals("Visible answer", parts.filterNot { it.reasoning }.joinToString("") { it.text }.trim())
+
+        val whitespace = OpenAiProtocol.ThinkingStreamSplitter(separateReasoning = true)
+        val wsParts = whitespace.feed("  \n<think>x</think>y") + whitespace.finish()
+        assertEquals("x", wsParts.filter { it.reasoning }.joinToString("") { it.text }.trim())
+        assertEquals("y", wsParts.filterNot { it.reasoning }.joinToString("") { it.text }.trim())
+    }
+
+    @Test
+    fun `stream splitter drops reasoning when thinking is off`() {
+        val splitter = OpenAiProtocol.ThinkingStreamSplitter(separateReasoning = false)
+        val parts = splitter.feed("<think>hidden</think>\nShown answer") + splitter.finish()
+        assertTrue(parts.none { it.reasoning })
+        assertEquals("Shown answer", parts.joinToString("") { it.text }.trim())
+        assertFalse(parts.joinToString("") { it.text }.contains("think"))
+    }
 }

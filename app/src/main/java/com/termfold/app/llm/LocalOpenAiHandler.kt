@@ -19,6 +19,7 @@ class LocalOpenAiHandler(
     private val generateBlocking: (GenerationRequest, (String) -> Unit) -> String,
     private val maxTokensForLoaded: () -> Int = { 512 },
     private val nowMillis: () -> Long = { System.currentTimeMillis() },
+    private val defaultThinkingMode: () -> Boolean = { true },
 ) {
 
     fun handle(request: LocalHttpRequest, response: LocalHttpResponse) {
@@ -51,15 +52,27 @@ class LocalOpenAiHandler(
             .put("model", status.modelName ?: status.modelId ?: JSONObject.NULL)
             .put("model_id", status.modelId ?: JSONObject.NULL)
             .put("tokens_per_sec", round2(status.tokensPerSec))
+            .put("prefill_tokens_per_sec", round2(status.prefillTokensPerSec))
+            .put("decode_tokens_per_sec", round2(status.decodeTokensPerSec))
             .put("rss_mb", round2(status.rssMb))
             .put("available_ram_mb", status.availableRamMb ?: JSONObject.NULL)
             .put("context_size", status.contextSize)
+            .put("model_bytes", status.modelBytes)
+            .put("moe_streaming", status.moeStreaming)
             .put("backend", status.backend ?: JSONObject.NULL)
-            .put("backend_note", LocalLlmErrors.sanitizeText(status.backendNote).takeIf { it.isNotBlank() } ?: JSONObject.NULL)
+            // Native backend diagnostics are exposed verbatim so the real device/OpenCL probe
+            // result and llama_print_system_info() reach /health and ACTIVE MODEL Details intact.
+            .put(
+                "backend_note",
+                status.backendNote?.takeIf { it.isNotBlank() } ?: JSONObject.NULL,
+            )
             .put(
                 "backend_reason",
-                LocalLlmErrors.sanitizeText(status.resolvedBackendReason())
-                    .takeIf { it.isNotBlank() } ?: JSONObject.NULL,
+                status.resolvedBackendReason()?.takeIf { it.isNotBlank() } ?: JSONObject.NULL,
+            )
+            .put(
+                "system_info",
+                status.systemInfo?.takeIf { it.isNotBlank() } ?: JSONObject.NULL,
             )
             .put(
                 "error",
@@ -150,16 +163,28 @@ class LocalOpenAiHandler(
             return
         }
 
+        val effectiveGeneration = if (generation.enableThinking != null) {
+            generation
+        } else {
+            generation.copy(enableThinking = defaultThinkingMode())
+        }
+        val thinkingEnabled = effectiveGeneration.enableThinking != false
+
         val id = "chatcmpl-" + UUID.randomUUID().toString().replace("-", "")
         val created = nowMillis() / 1000
-        val model = generation.model.ifBlank { status.modelId ?: "local-model" }
-        val promptEstimate = generation.messages.sumOf { estimateTokens(it.content) }
+        val model = effectiveGeneration.model.ifBlank { status.modelId ?: "local-model" }
+        val promptEstimate = effectiveGeneration.messages.sumOf { estimateTokens(it.content) }
 
-        if (!generation.stream) {
+        if (!effectiveGeneration.stream) {
             try {
-                val full = generateBlocking(generation) { }
-                val routed = OpenAiProtocol.route(generation, full)
-                val completionTokens = estimateTokens(if (routed.toolCalls.isNotEmpty()) full else routed.content)
+                val full = generateBlocking(effectiveGeneration) { }
+                val routed = OpenAiProtocol.route(effectiveGeneration, full)
+                val tokenText = when {
+                    routed.toolCalls.isNotEmpty() -> full
+                    routed.reasoningContent.isNotEmpty() -> routed.reasoningContent + "\n" + routed.content
+                    else -> routed.content
+                }
+                val completionTokens = estimateTokens(tokenText)
                 response.sendJson(
                     200,
                     OpenAiProtocol.completionJson(
@@ -185,10 +210,10 @@ class LocalOpenAiHandler(
 
         // With tools present, buffer the turn so the tool_call JSON is parsed into valid OpenAI
         // streamed deltas instead of leaking raw prompt-adapter text to the client.
-        if (!generation.toolsJson.isNullOrBlank()) {
+        if (!effectiveGeneration.toolsJson.isNullOrBlank()) {
             try {
-                val full = generateBlocking(generation) { }
-                val routed = OpenAiProtocol.route(generation, full)
+                val full = generateBlocking(effectiveGeneration) { }
+                val routed = OpenAiProtocol.route(effectiveGeneration, full)
                 response.startSse()
                 OpenAiProtocol.streamEventsForRouted(id, created, model, routed).forEach {
                     response.sendSseRaw(it)
@@ -208,21 +233,26 @@ class LocalOpenAiHandler(
 
         var started = false
         var first = true
-        var emitted = StringBuilder()
-        try {
-            generateBlocking(generation) { piece ->
-                if (!started) {
-                    response.startSse()
-                    started = true
-                }
-                emitted.append(piece)
-                response.sendSseRaw(
-                    OpenAiProtocol.sseFrame(
-                        OpenAiProtocol.contentChunkJson(id, created, model, piece, first),
-                    ),
-                )
-                first = false
+        val splitter = OpenAiProtocol.ThinkingStreamSplitter(separateReasoning = thinkingEnabled)
+        fun sendPart(part: StreamTextPart) {
+            if (part.text.isEmpty()) return
+            if (!started) {
+                response.startSse()
+                started = true
             }
+            val json = if (part.reasoning) {
+                OpenAiProtocol.reasoningChunkJson(id, created, model, part.text, first)
+            } else {
+                OpenAiProtocol.contentChunkJson(id, created, model, part.text, first)
+            }
+            response.sendSseRaw(OpenAiProtocol.sseFrame(json))
+            first = false
+        }
+        try {
+            generateBlocking(effectiveGeneration) { piece ->
+                splitter.feed(piece).forEach(::sendPart)
+            }
+            splitter.finish().forEach(::sendPart)
             if (!started) {
                 response.startSse()
                 started = true

@@ -46,6 +46,8 @@ class NativeBridgeContractTest {
                 "nativeBackendLabel",
                 "nativeBackendNote",
                 "nativeResolvedGpuLayers",
+                "nativeSystemInfo",
+                "nativeBackendReason",
                 "nativePromptTokens",
                 "nativeGeneratedTokens",
                 "nativePrefillSeconds",
@@ -119,6 +121,37 @@ class NativeBridgeContractTest {
                 },
             )
         }
+    }
+
+    @Test
+    fun `llama backend wires runtime batch config and diagnostics into status telemetry`() {
+        val source = listOf(File("src/main/java/com/termfold/app/llm/LlamaCppBackend.kt"), File("app/src/main/java/com/termfold/app/llm/LlamaCppBackend.kt"))
+            .first { it.isFile }
+            .readText()
+        assertTrue(source.contains("nativeLoad("))
+        assertTrue(source.contains("nThreadsBatch = native.nThreadsBatch"))
+        assertTrue(source.contains("LlamaBridge.nativeSystemInfo()"))
+        assertTrue(source.contains("LlamaBridge.nativeBackendReason(h)"))
+        assertTrue(source.contains("systemInfo = systemInfo.ifBlank { null }"))
+        val handler = listOf(File("src/main/java/com/termfold/app/llm/LocalOpenAiHandler.kt"), File("app/src/main/java/com/termfold/app/llm/LocalOpenAiHandler.kt"))
+            .first { it.isFile }
+            .readText()
+        assertTrue(handler.contains("\"backend_reason\""))
+        assertTrue(handler.contains("\"system_info\""))
+    }
+
+    @Test
+    fun `manifest ships dedicated update FileProvider authority and cache path`() {
+        val manifest = listOf(File("src/main/AndroidManifest.xml"), File("app/src/main/AndroidManifest.xml"))
+            .first { it.isFile }
+            .readText()
+        assertTrue(manifest.contains("android:authorities=\"\${applicationId}.fileprovider\""))
+        assertTrue(manifest.contains("android:authorities=\"\${applicationId}.files\""))
+        assertTrue(manifest.contains("android:authorities=\"\${applicationId}.documents\""))
+        val paths = listOf(File("src/main/res/xml/file_paths.xml"), File("app/src/main/res/xml/file_paths.xml"))
+            .first { it.isFile }
+            .readText()
+        assertTrue(paths.contains("<cache-path name=\"updates\" path=\"updates/\" />"))
     }
 
     @Test

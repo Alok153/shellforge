@@ -92,6 +92,7 @@ data class LocalModelEntry(
         moeCacheMib: Int = 512,
         cacheReuse: Int = 256,
         cacheRamMib: Int = 1024,
+        thinkingMode: Boolean = true,
     ): LoadConfig = LoadConfig(
         modelPath = path,
         modelId = id,
@@ -99,7 +100,7 @@ data class LocalModelEntry(
         engine = engine,
         modelBytes = sizeBytes,
         contextSize = contextSize,
-        threads = Runtime.getRuntime().availableProcessors().coerceIn(2, 8),
+        threads = 4,
         backend = backend,
         kvCacheType = kvCacheType,
         useMmap = useMmap,
@@ -118,6 +119,7 @@ data class LocalModelEntry(
         moeCacheMib = moeCacheMib,
         cacheReuse = cacheReuse,
         cacheRamMib = cacheRamMib,
+        thinkingMode = thinkingMode,
     )
 
     companion object {

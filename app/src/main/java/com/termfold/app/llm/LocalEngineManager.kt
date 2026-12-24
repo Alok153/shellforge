@@ -56,7 +56,7 @@ class LocalEngineManager(private val context: Context) {
         return generationMutex.withLock {
             unloadInternal()
             val created: LocalEngineBackend = when (config.engine) {
-                EngineKind.LLAMA_CPP -> LlamaCppBackend()
+                EngineKind.LLAMA_CPP -> LlamaCppBackend(context.applicationInfo.nativeLibraryDir)
                 EngineKind.LITERT_LM -> LiteRtLmBackend(context.applicationInfo.nativeLibraryDir)
                 EngineKind.MNN -> MnnLlmBackend()
             }

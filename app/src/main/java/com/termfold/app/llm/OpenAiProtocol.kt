@@ -2,6 +2,7 @@ package com.termfold.app.llm
 
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.Locale
 
 data class PromptMessage(
     val role: String,
@@ -12,6 +13,20 @@ data class RoutedCompletion(
     val content: String,
     val toolCalls: List<ToolCall>,
     val finishReason: String,
+    /** Thinking text separated from content when Thinking mode is enabled. */
+    val reasoningContent: String = "",
+)
+
+/** One ordered slice of streamed model text, separated into reasoning or visible content. */
+data class StreamTextPart(
+    val text: String,
+    val reasoning: Boolean,
+)
+
+/** Result of splitting thinking tags from visible model output. */
+data class ThinkingSplit(
+    val reasoningContent: String,
+    val content: String,
 )
 
 /**
@@ -120,6 +135,18 @@ object OpenAiProtocol {
                 else -> choice.toString()
             }
         } else null
+        val topLevelThinking = if (body.has("enable_thinking") && !body.isNull("enable_thinking")) {
+            parseOptionalBoolean(body.opt("enable_thinking"))
+        } else {
+            null
+        }
+        val templateThinking = body.optJSONObject("chat_template_kwargs")?.let { kwargs ->
+            if (kwargs.has("enable_thinking") && !kwargs.isNull("enable_thinking")) {
+                parseOptionalBoolean(kwargs.opt("enable_thinking"))
+            } else {
+                null
+            }
+        }
         return GenerationRequest(
             model = body.optString("model"),
             messages = messages,
@@ -134,7 +161,57 @@ object OpenAiProtocol {
             toolChoiceJson = toolChoiceJson,
             stop = stop,
             imagesBase64 = allImages,
+            enableThinking = topLevelThinking ?: templateThinking,
         )
+    }
+
+    private fun parseOptionalBoolean(raw: Any?): Boolean? = when (raw) {
+        is Boolean -> raw
+        is Number -> raw.toInt() != 0
+        is String -> when (raw.trim().lowercase(Locale.US)) {
+            "true", "1", "yes", "on" -> true
+            "false", "0", "no", "off" -> false
+            else -> null
+        }
+        else -> null
+    }
+
+    /** True for Qwen3 / Qwen3.5 model names and families that support Thinking mode. */
+    fun supportsThinkingMode(vararg hints: String?): Boolean {
+        val text = hints.filterNotNull().joinToString(" ").lowercase(Locale.US)
+        if (text.isBlank()) return false
+        return Regex("""qwen[-_ ]?3(?:\D|$)""").containsMatchIn(text)
+    }
+
+    /** Adds the Qwen3 no-think prefill (empty think block) after the chat template when OFF. */
+    fun adaptThinkingPrompt(
+        prompt: String,
+        enableThinking: Boolean,
+        modelHint: String,
+    ): String {
+        if (enableThinking || !supportsThinkingMode(modelHint)) return prompt
+        val trimmed = prompt.trimEnd()
+        val lower = trimmed.lowercase(Locale.US)
+        val closeTag = "</think>"
+        if (lower.endsWith(closeTag)) {
+            return if (prompt.endsWith("\n\n")) prompt else "$trimmed\n\n"
+        }
+        val openTag = "<think>"
+        val base = if (lower.endsWith(openTag)) {
+            trimmed.dropLast(openTag.length).trimEnd()
+        } else {
+            trimmed
+        }
+        // Empty think block prefill: assistant line break, open tag, blank body, close tag.
+        return base + "\n" + openTag + "\n\n" + closeTag + "\n\n"
+    }
+
+    /** True when a prompt already ends inside an unclosed think block (Qwen3.5 ON prefill). */
+    fun promptEndsInOpenThink(prompt: String): Boolean {
+        val trimmed = prompt.trimEnd()
+        val lower = trimmed.lowercase(Locale.US)
+        if (lower.endsWith("</think>") || lower.endsWith("</thinking>")) return false
+        return lower.endsWith("<think>") || lower.endsWith("<thinking>")
     }
 
     fun extractImageBase64(url: String): String? {
@@ -253,7 +330,7 @@ object OpenAiProtocol {
      * `{"tool_calls":[...]}` envelopes, single `{"name":..,"arguments":..}` objects and fenced JSON.
      */
     fun parseToolCalls(text: String): List<ToolCall> {
-        val cleaned = text.replace(Regex("(?is)<think>.*?</think>"), "").trim()
+        val cleaned = splitThinking(text, separateReasoning = false).content.trim()
         if (cleaned.isEmpty()) return emptyList()
         val out = ArrayList<ToolCall>()
         val tagRegex = Regex("(?is)<tool_call>(.*?)</tool_call>")
@@ -321,19 +398,234 @@ object OpenAiProtocol {
         out += ToolCall(id = id, name = name, arguments = args, type = obj.optString("type").ifBlank { "function" })
     }
 
+    private data class ThinkTag(val text: String, val open: Boolean)
+
+    private val THINK_TAGS = listOf(
+        ThinkTag("<think>", true),
+        ThinkTag("<thinking>", true),
+        ThinkTag("</think>", false),
+        ThinkTag("</thinking>", false),
+    )
+
+    private fun matchThinkTagAt(text: String, index: Int): ThinkTag? =
+        THINK_TAGS.firstOrNull { tag ->
+            index + tag.text.length <= text.length &&
+                text.regionMatches(index, tag.text, 0, tag.text.length, ignoreCase = true)
+        }
+
+    private fun findNextThinkTag(text: String): Pair<Int, ThinkTag>? {
+        var bestIndex = Int.MAX_VALUE
+        var bestTag: ThinkTag? = null
+        for (tag in THINK_TAGS) {
+            val index = text.indexOf(tag.text, ignoreCase = true)
+            if (index < 0) continue
+            if (index < bestIndex || (index == bestIndex && tag.text.length > (bestTag?.text?.length ?: 0))) {
+                bestIndex = index
+                bestTag = tag
+            }
+        }
+        val tag = bestTag ?: return null
+        return bestIndex to tag
+    }
+
+    private fun partialTagSuffixLength(text: String): Int {
+        var best = 0
+        for (tag in THINK_TAGS) {
+            val max = minOf(tag.text.length - 1, text.length)
+            for (len in max downTo 1) {
+                if (text.regionMatches(text.length - len, tag.text, 0, len, ignoreCase = true)) {
+                    if (len > best) best = len
+                    break
+                }
+            }
+        }
+        return best
+    }
+
+    /**
+     * Separates think-tag blocks from visible output. Handles both <think> and
+     * <thinking> spellings, implicit leading closing tags, unclosed reasoning and multiple blocks.
+     */
+    fun splitThinking(text: String, separateReasoning: Boolean = true): ThinkingSplit {
+        if (text.isEmpty()) return ThinkingSplit("", "")
+        var firstOpen = Int.MAX_VALUE
+        var firstClose = Int.MAX_VALUE
+        for (tag in THINK_TAGS) {
+            val index = text.indexOf(tag.text, ignoreCase = true)
+            if (index < 0) continue
+            if (tag.open) {
+                if (index < firstOpen) firstOpen = index
+            } else if (index < firstClose) {
+                firstClose = index
+            }
+        }
+        if (firstOpen == Int.MAX_VALUE && firstClose == Int.MAX_VALUE) {
+            return ThinkingSplit("", text)
+        }
+        var inThinking = firstClose != Int.MAX_VALUE &&
+            (firstOpen == Int.MAX_VALUE || firstClose < firstOpen)
+        val content = StringBuilder()
+        val reasoningBlocks = ArrayList<String>()
+        val reasoning = StringBuilder()
+        fun flushReasoning() {
+            val block = reasoning.toString().trim()
+            if (block.isNotEmpty()) reasoningBlocks += block
+            reasoning.setLength(0)
+        }
+        var index = 0
+        var sawTag = false
+        while (index < text.length) {
+            val tag = matchThinkTagAt(text, index)
+            if (tag != null) {
+                sawTag = true
+                if (tag.open) {
+                    inThinking = true
+                } else if (inThinking) {
+                    flushReasoning()
+                    inThinking = false
+                }
+                index += tag.text.length
+                continue
+            }
+            if (inThinking) reasoning.append(text[index]) else content.append(text[index])
+            index++
+        }
+        if (inThinking) flushReasoning()
+        val cleanContent = if (sawTag) content.toString().trim() else text
+        val reasoningText = if (separateReasoning) reasoningBlocks.joinToString("\n\n") else ""
+        return ThinkingSplit(reasoningText, cleanContent)
+    }
+
+    /**
+     * Incremental splitter for SSE generation. Tags split across chunks are buffered; the
+     * returned parts preserve an explicit order of reasoning_content and content deltas.
+     */
+    class ThinkingStreamSplitter(private val separateReasoning: Boolean) {
+        private val pending = StringBuilder()
+        private var inThinking = false
+        private var trimContentStart = false
+        private var trimReasoningStart = false
+        private var sawTag = false
+        private var emittedContent = false
+
+        fun feed(chunk: String): List<StreamTextPart> {
+            if (chunk.isEmpty()) return emptyList()
+            pending.append(chunk)
+            return drain(final = false)
+        }
+
+        fun finish(): List<StreamTextPart> {
+            val out = drain(final = true)
+            pending.setLength(0)
+            return out
+        }
+
+        private fun drain(final: Boolean): List<StreamTextPart> {
+            val out = ArrayList<StreamTextPart>()
+            while (true) {
+                val text = pending.toString()
+                if (text.isEmpty()) break
+                val found = findNextThinkTag(text)
+                if (found != null) {
+                    val (index, tag) = found
+                    if (index > 0) {
+                        val prefix = text.substring(0, index)
+                        val implicitLeading = !sawTag && !tag.open && !emittedContent
+                        when {
+                            implicitLeading -> {
+                                // Qwen-style output may omit the opening tag and start directly
+                                // with reasoning followed by a closing tag.
+                                trimReasoningStart = true
+                                emitReasoning(prefix, out)
+                            }
+                            !sawTag && tag.open && prefix.isBlank() -> {
+                                // Ignore leading whitespace before the first  tag.
+                            }
+                            else -> emit(prefix, out)
+                        }
+                    }
+                    sawTag = true
+                    pending.delete(0, index + tag.text.length)
+                    if (tag.open) {
+                        inThinking = true
+                        trimReasoningStart = true
+                    } else {
+                        inThinking = false
+                        trimContentStart = true
+                    }
+                    continue
+                }
+                if (final) {
+                    emit(text, out)
+                    pending.setLength(0)
+                    break
+                }
+                val keep = partialTagSuffixLength(text)
+                // While at the start of an untagged response, keep leading text together with a
+                // partial tag suffix so an implicit leading `reasoning` block split across chunks
+                // is still recognised as reasoning instead of leaking into content.
+                if (keep > 0 && !sawTag && !inThinking && !emittedContent) break
+                val safeLength = text.length - keep
+                if (safeLength > 0) {
+                    emit(text.substring(0, safeLength), out)
+                    pending.delete(0, safeLength)
+                }
+                break
+            }
+            return out
+        }
+
+        private fun emit(raw: String, out: MutableList<StreamTextPart>) {
+            if (raw.isEmpty()) return
+            if (inThinking) {
+                emitReasoning(raw, out)
+            } else {
+                var value = raw
+                if (trimContentStart) {
+                    value = value.trimStart()
+                    if (value.isNotEmpty()) trimContentStart = false
+                }
+                if (value.isNotEmpty()) {
+                    emittedContent = true
+                    out += StreamTextPart(value, reasoning = false)
+                }
+            }
+        }
+
+        private fun emitReasoning(raw: String, out: MutableList<StreamTextPart>) {
+            if (raw.isEmpty() || !separateReasoning) return
+            var value = raw
+            if (trimReasoningStart) {
+                value = value.trimStart()
+                if (value.isNotEmpty()) trimReasoningStart = false
+            }
+            if (value.isNotEmpty()) out += StreamTextPart(value, reasoning = true)
+        }
+    }
+
     fun route(
         request: GenerationRequest,
         generatedText: String,
         hitTokenLimit: Boolean = false,
     ): RoutedCompletion {
-        val calls = if (!request.toolsJson.isNullOrBlank()) parseToolCalls(generatedText) else emptyList()
+        val split = splitThinking(
+            generatedText,
+            separateReasoning = request.enableThinking != false,
+        )
+        val calls = if (!request.toolsJson.isNullOrBlank()) parseToolCalls(split.content) else emptyList()
         if (calls.isNotEmpty()) {
-            return RoutedCompletion(content = "", toolCalls = calls, finishReason = "tool_calls")
+            return RoutedCompletion(
+                content = "",
+                toolCalls = calls,
+                finishReason = "tool_calls",
+                reasoningContent = split.reasoningContent,
+            )
         }
         return RoutedCompletion(
-            content = generatedText,
+            content = split.content,
             toolCalls = emptyList(),
             finishReason = if (hitTokenLimit) "length" else "stop",
+            reasoningContent = split.reasoningContent,
         )
     }
 
@@ -346,6 +638,9 @@ object OpenAiProtocol {
         completionTokens: Int = 0,
     ): String {
         val message = JSONObject().put("role", "assistant")
+        if (routed.reasoningContent.isNotBlank()) {
+            message.put("reasoning_content", routed.reasoningContent)
+        }
         if (routed.toolCalls.isNotEmpty()) {
             message.put("content", JSONObject.NULL)
             val calls = JSONArray()
@@ -384,6 +679,19 @@ object OpenAiProtocol {
         val delta = JSONObject()
         if (first) delta.put("role", "assistant")
         delta.put("content", content)
+        return chunkJson(id, created, model, delta, null)
+    }
+
+    fun reasoningChunkJson(
+        id: String,
+        created: Long,
+        model: String,
+        reasoning: String,
+        first: Boolean,
+    ): String {
+        val delta = JSONObject()
+        if (first) delta.put("role", "assistant")
+        delta.put("reasoning_content", reasoning)
         return chunkJson(id, created, model, delta, null)
     }
 
@@ -445,10 +753,15 @@ object OpenAiProtocol {
         routed: RoutedCompletion,
     ): List<String> {
         val events = ArrayList<String>()
+        var first = true
+        if (routed.reasoningContent.isNotBlank()) {
+            events += sseFrame(reasoningChunkJson(id, created, model, routed.reasoningContent, first))
+            first = false
+        }
         if (routed.toolCalls.isNotEmpty()) {
-            events += sseFrame(toolChunkJson(id, created, model, routed.toolCalls, first = true))
+            events += sseFrame(toolChunkJson(id, created, model, routed.toolCalls, first))
         } else {
-            events += sseFrame(contentChunkJson(id, created, model, routed.content, first = true))
+            events += sseFrame(contentChunkJson(id, created, model, routed.content, first))
         }
         events += sseFrame(finishChunkJson(id, created, model, routed.finishReason))
         events += SSE_DONE

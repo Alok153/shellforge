@@ -19,6 +19,7 @@ internal object LlamaBridge {
         modelPath: String,
         nCtx: Int,
         nThreads: Int,
+        nThreadsBatch: Int,
         nBatch: Int,
         nUbatch: Int,
         nGpuLayers: Int,
@@ -34,6 +35,7 @@ internal object LlamaBridge {
         moeTensorPattern: String?,
         cacheReuse: Int,
         cacheRamMib: Int,
+        nativeLibraryDir: String,
     ): Long
 
     external fun nativeUnload(handle: Long)
@@ -73,6 +75,12 @@ internal object LlamaBridge {
     external fun nativeBackendNote(handle: Long): String
 
     external fun nativeResolvedGpuLayers(handle: Long): Int
+
+    /** llama.cpp build/runtime features from `llama_print_system_info()`. */
+    external fun nativeSystemInfo(): String
+
+    /** Exact OpenCL probe/active/fallback diagnostics reported by the native bridge. */
+    external fun nativeBackendReason(handle: Long): String
 
     /** Telemetry for the last/current turn. */
     external fun nativePromptTokens(handle: Long): Int

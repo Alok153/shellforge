@@ -30,8 +30,9 @@ class ConfigBuildersTest {
         val spec = LlamaConfigBuilder.build(load(EngineKind.LLAMA_CPP))
         assertEquals(4096, spec.contextSize)
         assertEquals(4, spec.threads)
+        assertEquals(6, spec.threadsBatch)
         assertEquals(512, spec.batch)
-        assertEquals(512, spec.ubatch)
+        assertEquals(256, spec.ubatch)
         assertEquals(-1, spec.gpuLayers)
         assertTrue(spec.openClRequested)
         assertEquals(0, spec.nCpuMoeLayers)
@@ -69,7 +70,9 @@ class ConfigBuildersTest {
         )
         assertEquals(2048, low.contextSize)
         assertEquals(1, low.threads)
+        assertEquals(6, low.threadsBatch)
         assertEquals(512, low.batch)
+        assertEquals(256, low.ubatch)
         assertFalse(low.useMmap)
         assertEquals(LlamaConfigBuilder.FLASH_ATTN_DISABLED, low.flashAttention)
         assertEquals(LlamaConfigBuilder.GGML_TYPE_F16, low.kvTypeK)
@@ -85,7 +88,9 @@ class ConfigBuildersTest {
         )
         assertEquals(16384, high.contextSize)
         assertEquals(16, high.threads)
+        assertEquals(16, high.threadsBatch)
         assertEquals(512, high.batch)
+        assertEquals(256, high.ubatch)
         assertEquals(LlamaConfigBuilder.GGML_TYPE_Q4_0, high.kvTypeK)
         assertEquals(128, high.nCpuMoeLayers)
 
@@ -97,16 +102,19 @@ class ConfigBuildersTest {
 
     @Test
     fun `llama GPU request enables OpenCL full offload f16 KV and Adreno xmem env`() {
-        val jvmDefaultThreads = Runtime.getRuntime().availableProcessors().coerceIn(2, 8)
         val spec = LlamaConfigBuilder.build(
-            load(EngineKind.LLAMA_CPP, backend = BackendPreference.GPU)
-                .copy(threads = jvmDefaultThreads),
+            load(EngineKind.LLAMA_CPP, backend = BackendPreference.GPU),
         )
         assertEquals(-1, spec.gpuLayers)
         assertTrue(spec.openClRequested)
         assertEquals(LlamaConfigBuilder.GGML_TYPE_F16, spec.kvTypeK)
         assertEquals(LlamaConfigBuilder.GGML_TYPE_F16, spec.kvTypeV)
         assertEquals(LlamaConfigBuilder.DEFAULT_GPU_THREADS, spec.threads)
+        assertEquals(LlamaConfigBuilder.DEFAULT_THREADS_BATCH, spec.threadsBatch)
+        assertEquals(512, spec.batch)
+        assertEquals(256, spec.ubatch)
+        assertEquals(LlamaConfigBuilder.FLASH_ATTN_ENABLED, spec.flashAttention)
+        assertTrue(spec.useMmap)
         assertEquals(
             mapOf(LlamaConfigBuilder.OPENCL_ADRENO_XMEM_ENV to "1"),
             spec.environment,
@@ -114,6 +122,49 @@ class ConfigBuildersTest {
         // Explicit CPU fallback yields no GPU layers.
         assertEquals(0, spec.resolvedGpuLayers(openClAvailable = false))
         assertNull(spec.moeTensorPattern)
+
+        // Explicit thread counts are honoured rather than overwritten by core-count heuristics.
+        val explicit = LlamaConfigBuilder.build(
+            load(EngineKind.LLAMA_CPP, backend = BackendPreference.GPU).copy(threads = 8),
+        )
+        assertEquals(8, explicit.threads)
+        assertEquals(6, explicit.threadsBatch)
+    }
+
+    @Test
+    fun `default LoadConfig uses four threads and thinking mode defaults on`() {
+        val config = LoadConfig(
+            modelPath = "/models/Model-Q4_K_M.gguf",
+            modelId = "model",
+            engine = EngineKind.LLAMA_CPP,
+        )
+        assertEquals(4, config.threads)
+        assertEquals(4096, config.contextSize)
+        assertEquals(BackendPreference.AUTO, config.backend)
+        assertTrue(config.useMmap)
+        assertTrue(config.flashAttention)
+        assertTrue(config.thinkingMode)
+        assertEquals(256, config.cacheReuse)
+        assertEquals(1024, config.cacheRamMib)
+
+        val restored = LoadConfig.fromJson(config.toJson())
+        assertEquals(4, restored.threads)
+        assertTrue(restored.useMmap)
+        assertTrue(restored.flashAttention)
+        assertTrue(restored.thinkingMode)
+
+        // Older persisted configs without the thread/thinking keys pick up the new defaults.
+        val legacy = LoadConfig.fromJson(
+            JSONObject()
+                .put("modelPath", "/models/model.gguf")
+                .put("modelId", "model")
+                .put("engine", "LLAMA_CPP"),
+        )
+        assertEquals(4, legacy.threads)
+        assertTrue(legacy.thinkingMode)
+
+        val off = LoadConfig.fromJson(config.copy(thinkingMode = false).toJson())
+        assertFalse(off.thinkingMode)
     }
 
     @Test
@@ -214,6 +265,41 @@ class ConfigBuildersTest {
             load(EngineKind.LLAMA_CPP).copy(mmprojPath = "builtin"),
         )
         assertFalse(wrongEngine.supportsImages)
+    }
+
+    @Test
+    fun `llama backend forwards native runtime config defaults to JNI`() {
+        val config = LoadConfig(
+            modelPath = "/models/Qwen3.5-4B-Q4_K_M.gguf",
+            modelId = "qwen3.5-4b",
+            modelName = "Qwen3.5 4B",
+            engine = EngineKind.LLAMA_CPP,
+            backend = BackendPreference.GPU,
+        )
+        val call = LlamaCppBackend.nativeCall(config, "/data/app/com.akn.shellforge/lib/arm64")
+        assertEquals("/models/Qwen3.5-4B-Q4_K_M.gguf", call.modelPath)
+        assertEquals(4096, call.nCtx)
+        assertEquals(4, call.nThreads)
+        assertEquals(6, call.nThreadsBatch)
+        assertEquals(512, call.nBatch)
+        assertEquals(256, call.nUbatch)
+        assertEquals(-1, call.nGpuLayers)
+        assertTrue(call.useMmap)
+        assertEquals(LlamaConfigBuilder.GGML_TYPE_F16, call.kvTypeK)
+        assertEquals(LlamaConfigBuilder.GGML_TYPE_F16, call.kvTypeV)
+        assertEquals(LlamaConfigBuilder.FLASH_ATTN_ENABLED, call.flashAttn)
+        assertTrue(call.openClRequested)
+        assertEquals(256, call.cacheReuse)
+        assertEquals(1024, call.cacheRamMib)
+        assertEquals("/data/app/com.akn.shellforge/lib/arm64", call.nativeLibraryDir)
+
+        val cpu = LlamaCppBackend.nativeCall(
+            config.copy(backend = BackendPreference.CPU, kvCacheType = "q8_0"),
+            "/lib",
+        )
+        assertEquals(0, cpu.nGpuLayers)
+        assertFalse(cpu.openClRequested)
+        assertEquals(LlamaConfigBuilder.GGML_TYPE_Q8_0, cpu.kvTypeK)
     }
 
     @Test

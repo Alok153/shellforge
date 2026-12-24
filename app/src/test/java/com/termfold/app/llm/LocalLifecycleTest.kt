@@ -89,6 +89,66 @@ class LocalLifecycleTest {
     }
 
     @Test
+    fun `system info and exact OpenCL diagnostics survive parsing reconciliation and status json`() {
+        val systemInfo = "CPU : ARMv8.2 = 1 | OpenCL : Adreno (TM) 830 = 1 | CPU features: fp16 dotprod i8mm"
+        val activeReason = "Adreno OpenCL active · Adreno (TM) 830 · GGML_OPENCL_ADRENO_XMEM_GEMM=1"
+        val json = JSONObject()
+            .put("loaded", true)
+            .put("phase", "loaded")
+            .put("engine", "llama.cpp")
+            .put("backend", "Adreno OpenCL")
+            .put("backend_note", "OpenCL GPU: Adreno (TM) 830")
+            .put("backend_reason", activeReason)
+            .put("system_info", systemInfo)
+        val health = LocalHealthProbe.parse(json)
+        assertNotNull(health)
+        assertEquals(activeReason, health!!.backendReason)
+        assertEquals(systemInfo, health.systemInfo)
+
+        val stale = EngineStatus(phase = "stopped", backend = "CPU", updatedAt = 10L)
+        val reconciled = LocalStatusReconciler.reconcile(stale, health, now = 20L)
+        assertEquals("Adreno OpenCL", reconciled.backend)
+        assertEquals("OpenCL GPU: Adreno (TM) 830", reconciled.backendNote)
+        assertEquals(activeReason, reconciled.backendReason)
+        assertEquals(activeReason, reconciled.resolvedBackendReason())
+        assertEquals(systemInfo, reconciled.systemInfo)
+        assertEquals(20L, reconciled.updatedAt)
+
+        val roundtrip = EngineStatus.fromJson(JSONObject(reconciled.toJson().toString()))
+        assertEquals(activeReason, roundtrip.backendReason)
+        assertEquals(systemInfo, roundtrip.systemInfo)
+        assertEquals(reconciled.sanitized(), roundtrip.sanitized())
+
+        // Exact native probe failures are preserved verbatim, including multi-line details.
+        val failures = listOf(
+            "libOpenCL.so: dlopen failed: library \"libOpenCL.so\" not found",
+            "libOpenCL_adreno.so: dlopen failed: library \"libOpenCL_adreno.so\" not found",
+            "/vendor/lib64/libOpenCL.so: dlopen failed: cannot locate symbol \"clGetPlatformIDs\"",
+            "libOpenCL.so: clGetPlatformIDs failed: CL_PLATFORM_NOT_FOUND_KHR (-1001)",
+            "OpenCL not compiled in",
+        )
+        for (reason in failures) {
+            val fallback = EngineStatus(
+                phase = "loaded",
+                backend = "CPU",
+                backendReason = reason,
+                systemInfo = null,
+            )
+            val parsed = EngineStatus.fromJson(JSONObject(fallback.toJson().toString()))
+            assertEquals(reason, parsed.backendReason)
+            assertEquals(reason, parsed.resolvedBackendReason())
+            assertNull(parsed.systemInfo)
+            assertEquals(reason, parsed.sanitized().backendReason)
+        }
+
+        // Loading health updates system info without regressing loaded-only diagnostics.
+        val loading = LiveHealth(loaded = false, phase = "loading", systemInfo = systemInfo)
+        val stillLoading = LocalStatusReconciler.reconcile(stale, loading, now = 30L)
+        assertEquals("loading", stillLoading.phase)
+        assertEquals(systemInfo, stillLoading.systemInfo)
+    }
+
+    @Test
     fun `stale stopped and error state reconciles to loaded from live health`() {
         val stale = EngineStatus(
             phase = "stopped",

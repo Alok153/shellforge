@@ -91,6 +91,10 @@ fun UpdatesCard(embedded: Boolean = false) {
                     Spacer(Modifier.height(6.dp))
                     Body(stringResource(R.string.update_allow_install))
                 }
+                s.installError?.takeIf { it.isNotBlank() }?.let { error ->
+                    Spacer(Modifier.height(6.dp))
+                    Body(error, error = true)
+                }
                 Notes(s.release.notes)
             }
         }
