@@ -1061,7 +1061,7 @@ class AcpClient(
                     "session/request_permission" -> handlePermissionRequest(id, message.optJSONObject("params"))
                     "fs/read_text_file", "fs/write_text_file" -> respondError(
                         id,
-                        "ShellForge does not expose the host filesystem",
+                        "AKN Foundry does not expose the host filesystem",
                     )
 
                     else -> respondError(id, "Unknown method")

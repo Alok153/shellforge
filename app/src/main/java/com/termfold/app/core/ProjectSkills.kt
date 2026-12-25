@@ -329,8 +329,8 @@ object ProjectSkills {
         } else {
             buildString {
                 append(AGENTS_START).append('\n')
-                append("## ShellForge project skills\n\n")
-                append("Reusable agent skills managed by ShellForge. Edit them in Settings > Skills Marketplace.\n\n")
+                append("## AKN Foundry project skills\n\n")
+                append("Reusable agent skills managed by AKN Foundry. Edit them in Settings > Skills Marketplace.\n\n")
                 skills.forEach { skill ->
                     append("- **").append(skill.title).append("**")
                     if (skill.description.isNotBlank()) append(" — ").append(skill.description)

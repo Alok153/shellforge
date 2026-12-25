@@ -40,7 +40,7 @@ object ShellTheme {
         // The app's own near-black, so the terminal is not a differently-shaded rectangle. The
         // dim half stays legible on black; that half is what most TUIs and `ls --color` use.
         Theme(
-            "termfold", "ShellForge", c(0xFF08080A), c(0xFFD8D8DC), c(0xFFFF7A2E),
+            "termfold", "AKN Foundry", c(0xFF08080A), c(0xFFD8D8DC), c(0xFFFF7A2E),
             intArrayOf(
                 c(0xFF1B1B20), c(0xFFE06C75), c(0xFF7EC87E), c(0xFFE5C07B), c(0xFF61AFEF), c(0xFFC678DD), c(0xFF56B6C2), c(0xFFC8C8CC),
                 c(0xFF5C6370), c(0xFFFF7A85), c(0xFF9BE39B), c(0xFFFFD68A), c(0xFF82C7FF), c(0xFFDC9BF0), c(0xFF7FD8E4), c(0xFFF4F4F6),

@@ -73,6 +73,8 @@ import com.termfold.app.core.SessionKind
 import com.termfold.app.llm.BackendPreference
 import com.termfold.app.llm.EngineKind
 import com.termfold.app.llm.EngineStatus
+import com.termfold.app.llm.EntryRuntimeProfile
+import com.termfold.app.llm.EntryRuntimeProfiles
 import com.termfold.app.llm.HuggingFaceCatalog
 import com.termfold.app.llm.LlamaRuntimeCapabilities
 import com.termfold.app.llm.LoadConfig
@@ -88,12 +90,17 @@ import com.termfold.app.llm.LocalModelsCatalog
 import com.termfold.app.llm.LocalWiring
 import com.termfold.app.llm.ModelFamilyGroup
 import com.termfold.app.llm.ModelFamilyGrouping
+import com.termfold.app.llm.ModelRuntimeSettings
 import com.termfold.app.llm.MoeDetector
 import com.termfold.app.llm.NpuRuntime
 import com.termfold.app.llm.OpenAiProtocol
 import com.termfold.app.llm.OpenClRuntime
 import com.termfold.app.llm.PreflightGuard
 import com.termfold.app.llm.PreflightRequest
+import com.termfold.app.llm.ResolvedModelRuntimeSettings
+import com.termfold.app.llm.RuntimeSettingsKeys
+import com.termfold.app.llm.RuntimeSettingsResolver
+import com.termfold.app.llm.RuntimeSettingsStore
 import com.termfold.app.llm.ServerConfig
 import com.termfold.app.llm.activeModelBackendLine
 import com.termfold.app.llm.asManualUnloadStopped
@@ -108,6 +115,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -374,6 +383,11 @@ fun LocalModelsScreen(
     val app = context.applicationContext
     val scope = rememberCoroutineScope()
     val store = remember { LocalModelStore(app) }
+    val runtimeSettingsStore = remember(app) { RuntimeSettingsStore(app) }
+    var runtimeSettings by remember(app) {
+        mutableStateOf(runCatching { runtimeSettingsStore.load() }.getOrDefault(emptyMap()))
+    }
+    val runtimeSettingsWriteLock = remember { Mutex() }
 
     var entries by remember { mutableStateOf<List<LocalModelEntry>>(emptyList()) }
     var status by remember { mutableStateOf(EngineStatus()) }
@@ -674,6 +688,21 @@ fun LocalModelsScreen(
         }
     }
 
+    fun updateRuntimeSettings(
+        key: String,
+        transform: (ModelRuntimeSettings) -> ModelRuntimeSettings,
+    ) {
+        if (key.isBlank()) return
+        val updated = transform(runtimeSettings[key] ?: ModelRuntimeSettings())
+        val next = if (updated.isDefault) runtimeSettings - key else runtimeSettings + (key to updated)
+        runtimeSettings = next
+        scope.launch(Dispatchers.IO) {
+            runtimeSettingsWriteLock.withLock {
+                runCatching { runtimeSettingsStore.replaceAll(next) }
+            }
+        }
+    }
+
     fun loadConfig(entry: LocalModelEntry, config: LoadConfig) {
         errorText = null
         unloading = false
@@ -900,38 +929,42 @@ fun LocalModelsScreen(
     }
 
     fun loadReadyEntry(entry: LocalModelEntry) {
-        val isMoe = entry.engine == EngineKind.LLAMA_CPP && MoeDetector.isMoeModel(
-            name = "${entry.name} ${entry.family} ${entry.quant}",
-            tags = listOf(entry.family, entry.quant),
-            engine = entry.engine,
-            modelBytes = entry.sizeBytes,
-            totalRamBytes = totalRamBytes,
-        )
-        val canStream = entry.engine == EngineKind.LLAMA_CPP && MoeDetector.streamingEligible(
-            isMoe = isMoe,
+        val catalog = LocalModelsCatalog.models + liveModels + directModels
+        val profile = EntryRuntimeProfiles.profile(
+            entry = entry,
+            catalog = catalog,
             totalRamBytes = totalRamBytes,
             availableStorageBytes = availableStorageBytes,
-            modelBytes = entry.sizeBytes,
+            npuAvailable = runtimeCaps.npuAvailable,
         )
+        val resolved = EntryRuntimeProfiles.resolve(profile, runtimeSettings[profile.key])
         loadConfig(
             entry,
             entry.toLoadConfig(
-                backend = if (entry.engine == EngineKind.LLAMA_CPP || entry.engine == EngineKind.MNN) {
-                    BackendPreference.AUTO
+                contextSize = resolved.contextSize,
+                backend = resolved.hardwareMode,
+                precision = resolved.precision,
+                includeVision = resolved.includeVision && profile.visionAvailable,
+                kvCacheType = if (
+                    resolved.hardwareMode == BackendPreference.GPU ||
+                    resolved.hardwareMode == BackendPreference.HYBRID
+                ) {
+                    "f16"
                 } else {
-                    entry.defaultBackend
+                    "q8_0"
                 },
+                nCpuMoe = resolved.nCpuMoe,
                 cacheDir = if (entry.engine == EngineKind.LITERT_LM) {
                     java.io.File(app.cacheDir, "litertlm").apply { mkdirs() }.absolutePath
                 } else {
                     null
                 },
-                moeStreaming = canStream,
-                isMoe = isMoe,
-                moeCacheMib = 512,
+                moeStreaming = resolved.moeStreaming,
+                isMoe = profile.isMoe,
+                moeCacheMib = resolved.moeCacheMib,
                 cacheReuse = 256,
                 cacheRamMib = 1024,
-                thinkingMode = false,
+                thinkingMode = resolved.thinkingMode,
             ),
         )
     }
@@ -1238,6 +1271,7 @@ fun LocalModelsScreen(
                 else -> true
             }
 
+            val catalogPool = LocalModelsCatalog.models + liveModels + directModels
             val readyEntries = LocalModelStore.readyEntries(entries)
                 .filter(::entryMatches)
 
@@ -1264,6 +1298,13 @@ fun LocalModelsScreen(
                             ImportedModelCard(
                                 entry = entry,
                                 status = status,
+                                catalog = catalogPool,
+                                runtimeSettings = runtimeSettings,
+                                availableRamBytes = availableRamBytes,
+                                availableStorageBytes = availableStorageBytes,
+                                totalRamBytes = totalRamBytes,
+                                runtimeCaps = runtimeCaps,
+                                onUpdateRuntimeSettings = ::updateRuntimeSettings,
                                 unloading = unloading,
                                 onLoad = { loadReadyEntry(entry) },
                                 onUnload = { unloadActive() },
@@ -1274,7 +1315,6 @@ fun LocalModelsScreen(
                     }
                 }
             } else {
-                val catalogPool = LocalModelsCatalog.models + liveModels + directModels
                 val deviceFiltered = ModelFamilyGrouping.sanitize(catalogPool).filter { card ->
                     engineMatches(card) && cardMatches(card) &&
                         ModelFamilyGrouping.fittingVariants(
@@ -1315,30 +1355,32 @@ fun LocalModelsScreen(
                             onDownload = { c, variant, includeVision ->
                                 downloadVariants(c, variant, includeVision)
                             },
-                            onLoad = { entry, c, includeVision, contextSize, backend, precision, nCpuMoe, moeStreaming, isMoe, moeCacheMib, thinkingMode ->
+                            onLoad = { entry, c, resolved, includeVision, isMoe ->
                                 loadConfig(
                                     entry,
                                     entry.toLoadConfig(
-                                        contextSize = contextSize,
-                                        backend = backend,
-                                        precision = precision,
+                                        contextSize = resolved.contextSize,
+                                        backend = resolved.hardwareMode,
+                                        precision = resolved.precision,
                                         includeVision = includeVision,
-                                        nCpuMoe = nCpuMoe,
-                                        kvCacheType = if (backend == BackendPreference.GPU || backend == BackendPreference.HYBRID) "f16" else "q8_0",
+                                        nCpuMoe = resolved.nCpuMoe,
+                                        kvCacheType = if (resolved.hardwareMode == BackendPreference.GPU || resolved.hardwareMode == BackendPreference.HYBRID) "f16" else "q8_0",
                                         cacheDir = if (c.engine == EngineKind.LITERT_LM) {
                                             java.io.File(app.cacheDir, "litertlm").apply { mkdirs() }.absolutePath
                                         } else {
                                             null
                                         },
-                                        moeStreaming = moeStreaming,
+                                        moeStreaming = resolved.moeStreaming,
                                         isMoe = isMoe,
-                                        moeCacheMib = moeCacheMib,
+                                        moeCacheMib = resolved.moeCacheMib,
                                         cacheReuse = 256,
                                         cacheRamMib = 1024,
-                                        thinkingMode = thinkingMode,
+                                        thinkingMode = resolved.thinkingMode,
                                     ),
                                 )
                             },
+                            runtimeSettings = runtimeSettings,
+                            onUpdateRuntimeSettings = ::updateRuntimeSettings,
                             unloading = unloading,
                             onUnload = { unloadActive() },
                             onDelete = { pendingDelete = it },
@@ -1362,6 +1404,13 @@ fun LocalModelsScreen(
                         ImportedModelCard(
                             entry = entry,
                             status = status,
+                            catalog = catalogPool,
+                            runtimeSettings = runtimeSettings,
+                            availableRamBytes = availableRamBytes,
+                            availableStorageBytes = availableStorageBytes,
+                            totalRamBytes = totalRamBytes,
+                            runtimeCaps = runtimeCaps,
+                            onUpdateRuntimeSettings = ::updateRuntimeSettings,
                             unloading = unloading,
                             onLoad = { loadReadyEntry(entry) },
                             onUnload = { unloadActive() },
@@ -1667,7 +1716,7 @@ private fun ErrorDetailsDialog(
         },
         confirmButton = {
             TextButton(onClick = {
-                clipboard?.setPrimaryClip(ClipData.newPlainText("ShellForge error log", logText))
+                clipboard?.setPrimaryClip(ClipData.newPlainText("AKN Foundry error log", logText))
                 copied = true
             }) {
                 Text(
@@ -2039,7 +2088,7 @@ private fun BackendDetailsDialog(
         },
         confirmButton = {
             TextButton(onClick = {
-                clipboard?.setPrimaryClip(ClipData.newPlainText("ShellForge backend diagnostics", detailText))
+                clipboard?.setPrimaryClip(ClipData.newPlainText("AKN Foundry backend diagnostics", detailText))
                 copied = true
             }) {
                 Text(
@@ -2240,9 +2289,321 @@ private fun ImportModelCard(
 }
 
 @Composable
+private fun RuntimeTunePanel(
+    engine: EngineKind,
+    runtimeCaps: LlamaRuntimeCapabilities,
+    resolved: ResolvedModelRuntimeSettings,
+    supportsThinking: Boolean,
+    isMoe: Boolean,
+    streamingEligible: Boolean,
+    npuSupported: Boolean,
+    onHardwareMode: (BackendPreference) -> Unit,
+    onThinkingMode: (Boolean) -> Unit,
+    onPrecision: (String) -> Unit,
+    onMoeStreaming: (Boolean) -> Unit,
+    onNCpuMoe: (Int) -> Unit,
+    onMoeCacheMib: (Int) -> Unit,
+    onContextSize: (Int) -> Unit,
+) {
+    val backend = resolved.hardwareMode
+    val thinkingMode = resolved.thinkingMode
+    val panelShape = RoundedCornerShape(11.dp)
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(panelShape)
+            .background(Palette.Field.copy(alpha = 0.55f))
+            .border(1.dp, Palette.BorderSoft, panelShape)
+            .padding(horizontal = 9.dp, vertical = 8.dp),
+    ) {
+        Text(
+            text = stringResource(R.string.local_models_hardware),
+            style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp, letterSpacing = 0.6.sp),
+            color = Palette.TextFaint,
+        )
+        Spacer(Modifier.height(4.dp))
+        Row(
+            modifier = Modifier.horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            ChoicePill(
+                label = stringResource(R.string.local_models_backend_auto),
+                selected = backend == BackendPreference.AUTO,
+                onClick = { onHardwareMode(BackendPreference.AUTO) },
+            )
+            ChoicePill(
+                label = stringResource(R.string.local_models_backend_cpu),
+                selected = backend == BackendPreference.CPU,
+                onClick = { onHardwareMode(BackendPreference.CPU) },
+            )
+            ChoicePill(
+                label = stringResource(R.string.local_models_backend_gpu),
+                selected = backend == BackendPreference.GPU,
+                onClick = { onHardwareMode(BackendPreference.GPU) },
+            )
+            if (engine == EngineKind.LLAMA_CPP) {
+                ChoicePill(
+                    label = stringResource(R.string.local_models_backend_hybrid),
+                    selected = backend == BackendPreference.HYBRID,
+                    onClick = { onHardwareMode(BackendPreference.HYBRID) },
+                )
+            }
+            ChoicePill(
+                label = stringResource(R.string.local_models_backend_npu),
+                selected = backend == BackendPreference.NPU,
+                enabled = npuSupported,
+                onClick = { onHardwareMode(BackendPreference.NPU) },
+            )
+        }
+        val hardwareNote = when {
+            backend == BackendPreference.NPU -> runtimeCaps.npuNote.ifBlank {
+                stringResource(R.string.local_models_litert_gpu_note)
+            }
+            engine == EngineKind.LITERT_LM && backend == BackendPreference.GPU -> {
+                if (runtimeCaps.openClAvailable) {
+                    stringResource(R.string.local_models_litert_gpu_note)
+                } else {
+                    stringResource(R.string.local_models_litert_gpu_note) + " · " + runtimeCaps.openClNote
+                }
+            }
+            engine == EngineKind.LITERT_LM -> stringResource(R.string.local_models_litert_cpu_note)
+            engine == EngineKind.MNN && (backend == BackendPreference.GPU || backend == BackendPreference.HYBRID) -> {
+                if (runtimeCaps.openClAvailable) {
+                    stringResource(R.string.local_models_mnn_gpu_note)
+                } else {
+                    stringResource(R.string.local_models_mnn_gpu_note) + " · " + runtimeCaps.openClNote
+                }
+            }
+            engine == EngineKind.MNN && backend == BackendPreference.AUTO ->
+                stringResource(R.string.local_models_auto_note)
+            engine == EngineKind.MNN -> stringResource(R.string.local_models_mnn_cpu_note)
+            backend == BackendPreference.HYBRID -> {
+                if (runtimeCaps.openClAvailable) {
+                    stringResource(R.string.local_models_hybrid_note)
+                } else {
+                    stringResource(R.string.local_models_hybrid_note) + " · " + runtimeCaps.openClNote
+                }
+            }
+            backend == BackendPreference.GPU -> {
+                if (runtimeCaps.openClAvailable) {
+                    stringResource(R.string.local_models_gpu_note)
+                } else {
+                    runtimeCaps.openClNote.ifBlank {
+                        stringResource(R.string.local_models_opencl_unavailable)
+                    }
+                }
+            }
+            backend == BackendPreference.AUTO -> {
+                if (runtimeCaps.openClAvailable) {
+                    stringResource(R.string.local_models_gpu_note)
+                } else {
+                    runtimeCaps.openClNote.ifBlank {
+                        stringResource(R.string.local_models_opencl_unavailable)
+                    }
+                }
+            }
+            else -> stringResource(R.string.local_models_cpu_note)
+        }
+        Spacer(Modifier.height(3.dp))
+        Text(
+            text = hardwareNote,
+            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+            color = Palette.TextFaint,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
+
+        if (supportsThinking) {
+            Spacer(Modifier.height(7.dp))
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable { onThinkingMode(!thinkingMode) }
+                    .padding(vertical = 1.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = stringResource(R.string.local_models_thinking_mode),
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                        color = Palette.Text,
+                        maxLines = 1,
+                    )
+                    Text(
+                        text = stringResource(
+                            if (thinkingMode) R.string.local_models_thinking_on
+                            else R.string.local_models_thinking_off,
+                        ),
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
+                        color = Palette.TextFaint,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Switch(
+                    checked = thinkingMode,
+                    onCheckedChange = onThinkingMode,
+                    modifier = Modifier.scale(0.8f),
+                )
+            }
+        }
+
+        if (engine == EngineKind.MNN) {
+            Spacer(Modifier.height(8.dp))
+            Text(
+                text = stringResource(R.string.local_models_mnn_precision),
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp, letterSpacing = 0.6.sp),
+                color = Palette.TextFaint,
+            )
+            Spacer(Modifier.height(4.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                listOf(
+                    "low" to stringResource(R.string.local_models_precision_low),
+                    "medium" to stringResource(R.string.local_models_precision_medium),
+                    "high" to stringResource(R.string.local_models_precision_high),
+                ).forEach { (value, label) ->
+                    ChoicePill(
+                        label = label,
+                        selected = resolved.precision == value,
+                        onClick = { onPrecision(value) },
+                    )
+                }
+            }
+        }
+
+        // Sparse MoE controls ONLY for genuine MoE models.
+        if (isMoe && engine == EngineKind.LLAMA_CPP) {
+            Spacer(Modifier.height(8.dp))
+            CheckRow(
+                checked = resolved.moeStreaming,
+                enabled = streamingEligible,
+                label = stringResource(R.string.local_models_moe_streaming),
+                onChange = onMoeStreaming,
+            )
+            Spacer(Modifier.height(2.dp))
+            Text(
+                text = if (streamingEligible) {
+                    stringResource(R.string.local_models_moe_streaming_hint)
+                } else {
+                    stringResource(R.string.local_models_moe_streaming_unavailable)
+                },
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                color = if (streamingEligible) Palette.Yellow else Palette.TextFaint,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Spacer(Modifier.height(6.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = stringResource(R.string.local_models_moe_cpu_layers),
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                    color = Palette.TextFaint,
+                    modifier = Modifier.weight(1f),
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                    listOf(0, 16, 32).forEach { layers ->
+                        ChoicePill(
+                            label = if (layers == 0) {
+                                stringResource(R.string.local_models_moe_cpu_layers_off)
+                            } else {
+                                layers.toString()
+                            },
+                            selected = resolved.nCpuMoe == layers,
+                            onClick = { onNCpuMoe(layers) },
+                        )
+                    }
+                }
+            }
+            Spacer(Modifier.height(7.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = stringResource(R.string.local_models_moe_cache),
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                    color = Palette.TextFaint,
+                    modifier = Modifier.weight(1f),
+                )
+                Text(
+                    text = stringResource(R.string.local_models_moe_cache_value, resolved.moeCacheMib),
+                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = Mono, fontSize = 10.sp),
+                    color = Palette.Accent,
+                )
+            }
+            Spacer(Modifier.height(4.dp))
+            Row(
+                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                listOf(256, 512, 1024).forEach { mib ->
+                    ChoicePill(
+                        label = stringResource(R.string.local_models_moe_cache_value, mib),
+                        selected = resolved.moeCacheMib == mib,
+                        onClick = { onMoeCacheMib(mib) },
+                    )
+                }
+            }
+        }
+
+        Spacer(Modifier.height(9.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                text = stringResource(R.string.local_models_context),
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp, letterSpacing = 0.6.sp),
+                color = Palette.TextFaint,
+                modifier = Modifier.weight(1f),
+            )
+            Text(
+                text = stringResource(R.string.local_models_ctx_value, resolved.contextSize),
+                style = MaterialTheme.typography.labelSmall.copy(fontFamily = Mono, fontSize = 10.sp),
+                color = Palette.Accent,
+            )
+        }
+        Slider(
+            value = resolved.contextSize.toFloat(),
+            onValueChange = { raw ->
+                onContextSize(((raw / 512f).roundToInt() * 512).coerceIn(2048, 16384))
+            },
+            valueRange = 2048f..16384f,
+            steps = 27,
+            modifier = Modifier.fillMaxWidth().height(30.dp),
+            colors = SliderDefaults.colors(
+                thumbColor = Palette.Accent,
+                activeTrackColor = Palette.Accent,
+                inactiveTrackColor = Palette.Field,
+                activeTickColor = Palette.OnAccent,
+                inactiveTickColor = Palette.TextFaint,
+            ),
+        )
+    }
+}
+
+private fun contextShortLabel(contextSize: Int): String =
+    if (contextSize % 1024 == 0) {
+        "${contextSize / 1024}k"
+    } else {
+        String.format(Locale.US, "%.1fk", contextSize / 1024.0)
+    }
+
+private fun backendShortLabelRes(backend: BackendPreference): Int = when (backend) {
+    BackendPreference.AUTO -> R.string.local_models_backend_short_auto
+    BackendPreference.CPU -> R.string.local_models_backend_short_cpu
+    BackendPreference.GPU -> R.string.local_models_backend_short_gpu
+    BackendPreference.HYBRID -> R.string.local_models_backend_short_hybrid
+    BackendPreference.NPU -> R.string.local_models_backend_short_npu
+}
+
+@Composable
 private fun ImportedModelCard(
     entry: LocalModelEntry,
     status: EngineStatus,
+    catalog: List<LocalModelCatalogEntry>,
+    runtimeSettings: Map<String, ModelRuntimeSettings>,
+    availableRamBytes: Long,
+    availableStorageBytes: Long,
+    totalRamBytes: Long,
+    runtimeCaps: LlamaRuntimeCapabilities,
+    onUpdateRuntimeSettings: (String, (ModelRuntimeSettings) -> ModelRuntimeSettings) -> Unit,
     unloading: Boolean = false,
     onLoad: () -> Unit,
     onUnload: () -> Unit,
@@ -2256,25 +2617,88 @@ private fun ImportedModelCard(
         entry.variantLabel.takeIf { it.isNotBlank() }
             ?: entry.quant.takeIf { it.isNotBlank() && !it.equals("default", ignoreCase = true) },
     ).joinToString(" · ")
-    val readyBackend = when (entry.engine) {
-        EngineKind.LITERT_LM -> entry.defaultBackend
-        else -> BackendPreference.AUTO
-    }
-    val backendShort = stringResource(
-        when (readyBackend) {
-            BackendPreference.AUTO -> R.string.local_models_backend_short_auto
-            BackendPreference.CPU -> R.string.local_models_backend_short_cpu
-            BackendPreference.GPU -> R.string.local_models_backend_short_gpu
-            BackendPreference.HYBRID -> R.string.local_models_backend_short_hybrid
-            BackendPreference.NPU -> R.string.local_models_backend_short_npu
-        },
+
+    val profile = EntryRuntimeProfiles.profile(
+        entry = entry,
+        catalog = catalog,
+        totalRamBytes = totalRamBytes,
+        availableStorageBytes = availableStorageBytes,
+        npuAvailable = runtimeCaps.npuAvailable,
     )
-    val contextSize = entry.defaultContext.takeIf { it > 0 } ?: 4096
-    val contextShort = if (contextSize % 1024 == 0) {
-        "${contextSize / 1024}k"
+    val resolved = EntryRuntimeProfiles.resolve(profile, runtimeSettings[profile.key])
+    val effectiveIncludeVision = resolved.includeVision && profile.visionAvailable
+    val modelBytes = entry.sizeBytes
+    val preflight = PreflightGuard.check(
+        PreflightRequest(
+            modelBytes = modelBytes,
+            contextSize = resolved.contextSize,
+            availableRamBytes = availableRamBytes,
+            availableStorageBytes = availableStorageBytes,
+            kvBytesPerToken = PreflightGuard.defaultKvBytesPerToken(entry.engine),
+            totalRamBytes = totalRamBytes,
+            moeStreaming = resolved.moeStreaming,
+        ),
+    )
+    val steppedContext = if (preflight.needsLowRamConfirmation) {
+        PreflightGuard.stepDownContext(
+            currentContext = resolved.contextSize,
+            modelBytes = modelBytes,
+            availableRamBytes = availableRamBytes,
+            totalRamBytes = totalRamBytes,
+            engine = entry.engine,
+            moeStreaming = resolved.moeStreaming,
+        )
     } else {
-        String.format(Locale.US, "%.1fk", contextSize / 1024.0)
+        null
     }
+
+    fun updateSettings(transform: (ModelRuntimeSettings) -> ModelRuntimeSettings) {
+        onUpdateRuntimeSettings(profile.key, transform)
+    }
+
+    var tuneExpanded by rememberSaveable(profile.key) { mutableStateOf(false) }
+    val backendShort = stringResource(backendShortLabelRes(resolved.hardwareMode))
+    val contextShort = contextShortLabel(resolved.contextSize)
+
+    val statusText: String
+    val statusColor: Color
+    when {
+        loading -> {
+            statusText = stringResource(R.string.local_models_phase_loading)
+            statusColor = Palette.TextDim
+        }
+        unloading -> {
+            statusText = stringResource(R.string.local_models_unloading_action)
+            statusColor = Palette.TextDim
+        }
+        loaded -> {
+            val liveBackend = status.backend?.takeIf { it.isNotBlank() } ?: "CPU"
+            val rssText = stringResource(
+                R.string.local_models_telemetry_rss,
+                PreflightGuard.formatRssLabel(status.rssMb),
+            )
+            statusText = listOfNotNull(
+                liveBackend,
+                if (status.contextSize > 0) "ctx ${status.contextSize}" else null,
+                rssText,
+                if (status.moeStreaming) stringResource(R.string.local_models_moe_streaming) else null,
+            ).joinToString(" · ")
+            statusColor = Palette.Accent
+        }
+        !preflight.canLoad -> {
+            statusText = preflight.blockReason ?: stringResource(R.string.local_models_no_quant_fits)
+            statusColor = Palette.Pink
+        }
+        preflight.warning != null -> {
+            statusText = preflight.warning
+            statusColor = Palette.Yellow
+        }
+        else -> {
+            statusText = stringResource(R.string.local_models_status_ready)
+            statusColor = Palette.Green
+        }
+    }
+
     Column(
         modifier = Modifier
             .localCard(active = loaded)
@@ -2328,6 +2752,41 @@ private fun ImportedModelCard(
                 )
             }
         }
+        if (profile.visionAvailable) {
+            Spacer(Modifier.height(5.dp))
+            SlimCheck(
+                checked = effectiveIncludeVision,
+                label = stringResource(
+                    if (entry.engine == EngineKind.LITERT_LM) {
+                        R.string.local_models_card_vision_builtin
+                    } else {
+                        R.string.local_models_cap_vision
+                    },
+                ),
+                onChange = { checked ->
+                    updateSettings { it.withIncludeVision(checked) }
+                },
+            )
+        }
+        Spacer(Modifier.height(5.dp))
+        Text(
+            text = statusText,
+            style = MaterialTheme.typography.labelSmall.copy(fontFamily = Mono, fontSize = 10.sp),
+            color = statusColor,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
+        if (preflight.needsLowRamConfirmation && steppedContext != null && !loaded && !loading) {
+            Spacer(Modifier.height(4.dp))
+            ChoicePill(
+                label = stringResource(
+                    R.string.local_models_reduce_context,
+                    contextShortLabel(steppedContext),
+                ),
+                selected = false,
+                onClick = { updateSettings { it.withContextSize(steppedContext) } },
+            )
+        }
         Spacer(Modifier.height(6.dp))
         Row(
             verticalAlignment = Alignment.CenterVertically,
@@ -2349,13 +2808,20 @@ private fun ImportedModelCard(
                         height = 32.dp,
                         onClick = onUnload,
                     )
+                    loading -> BigActionButton(
+                        label = stringResource(R.string.local_models_phase_loading),
+                        enabled = false,
+                        primary = true,
+                        height = 32.dp,
+                        onClick = {},
+                    )
                     else -> BigActionButton(
-                        label = if (loading) {
-                            stringResource(R.string.local_models_phase_loading)
+                        label = if (preflight.needsLowRamConfirmation) {
+                            stringResource(R.string.local_models_load_anyway)
                         } else {
                             stringResource(R.string.local_models_load)
                         },
-                        enabled = !loading,
+                        enabled = preflight.canLoad,
                         primary = true,
                         height = 32.dp,
                         onClick = onLoad,
@@ -2367,22 +2833,27 @@ private fun ImportedModelCard(
                 modifier = Modifier
                     .height(32.dp)
                     .clip(tuneShape)
-                    .background(Palette.Field)
-                    .border(1.dp, Palette.BorderSoft, tuneShape)
+                    .background(if (tuneExpanded) Palette.AccentSoft else Palette.Field)
+                    .border(
+                        1.dp,
+                        if (tuneExpanded) Palette.Accent.copy(alpha = 0.55f) else Palette.BorderSoft,
+                        tuneShape,
+                    )
+                    .clickable { tuneExpanded = !tuneExpanded }
                     .padding(horizontal = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Icon(
                     TermFoldIcons.Gear,
                     contentDescription = stringResource(R.string.local_models_tune_cd),
-                    tint = Palette.TextDim,
+                    tint = if (tuneExpanded) Palette.Accent else Palette.TextDim,
                     modifier = Modifier.size(12.dp),
                 )
                 Spacer(Modifier.width(4.dp))
                 Text(
                     text = "$backendShort · $contextShort",
                     style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                    color = Palette.Text,
+                    color = if (tuneExpanded) Palette.Accent else Palette.Text,
                     maxLines = 1,
                 )
             }
@@ -2400,6 +2871,25 @@ private fun ImportedModelCard(
                 )
             }
         }
+        if (tuneExpanded) {
+            Spacer(Modifier.height(8.dp))
+            RuntimeTunePanel(
+                engine = entry.engine,
+                runtimeCaps = runtimeCaps,
+                resolved = resolved,
+                supportsThinking = profile.supportsThinking,
+                isMoe = profile.isMoe,
+                streamingEligible = profile.streamingEligible,
+                npuSupported = profile.npuSupported,
+                onHardwareMode = { mode -> updateSettings { it.withHardwareMode(mode) } },
+                onThinkingMode = { value -> updateSettings { it.withThinkingMode(value) } },
+                onPrecision = { value -> updateSettings { it.withPrecision(value) } },
+                onMoeStreaming = { value -> updateSettings { it.withMoeStreaming(value) } },
+                onNCpuMoe = { value -> updateSettings { it.withNCpuMoe(value) } },
+                onMoeCacheMib = { value -> updateSettings { it.withMoeCacheMib(value) } },
+                onContextSize = { value -> updateSettings { it.withContextSize(value) } },
+            )
+        }
     }
 }
 
@@ -2412,10 +2902,12 @@ private fun FamilyModelCard(
     availableStorageBytes: Long,
     totalRamBytes: Long,
     runtimeCaps: LlamaRuntimeCapabilities,
+    runtimeSettings: Map<String, ModelRuntimeSettings>,
+    onUpdateRuntimeSettings: (String, (ModelRuntimeSettings) -> ModelRuntimeSettings) -> Unit,
     downloadProgress: (LocalModelCatalogEntry, LocalModelVariant) -> Float?,
     downloadError: (LocalModelCatalogEntry, LocalModelVariant) -> LocalLlmError?,
     onDownload: (LocalModelCatalogEntry, LocalModelVariant, Boolean) -> Unit,
-    onLoad: (LocalModelEntry, LocalModelCatalogEntry, Boolean, Int, BackendPreference, String, Int, Boolean, Boolean, Int, Boolean) -> Unit,
+    onLoad: (LocalModelEntry, LocalModelCatalogEntry, ResolvedModelRuntimeSettings, Boolean, Boolean) -> Unit,
     unloading: Boolean = false,
     onUnload: () -> Unit,
     onDelete: (LocalModelEntry) -> Unit,
@@ -2437,56 +2929,72 @@ private fun FamilyModelCard(
             ?: group.cards.first()
     }
 
-    var backendName by rememberSaveable(group.key) { mutableStateOf("") }
+    var variantId by rememberSaveable(group.key) { mutableStateOf("") }
+    var tuneExpanded by rememberSaveable(group.key) { mutableStateOf(false) }
+    val supportsThinking = remember(card.id, card.name, card.family, group.family, group.key) {
+        OpenAiProtocol.supportsThinkingMode(card.id, card.name, card.family, group.family, group.key)
+    }
     val defaultBackend = when (card.engine) {
         EngineKind.LITERT_LM -> card.defaultBackend
         EngineKind.LLAMA_CPP, EngineKind.MNN -> BackendPreference.AUTO
     }
     val npuSupported = card.engine == EngineKind.LITERT_LM && runtimeCaps.npuAvailable
-    val rawBackend = if (backendName.isBlank()) defaultBackend else BackendPreference.fromKey(backendName)
-    val backend = when {
-        rawBackend == BackendPreference.NPU && !npuSupported -> BackendPreference.AUTO
-        card.engine != EngineKind.LLAMA_CPP && rawBackend == BackendPreference.HYBRID -> BackendPreference.GPU
-        else -> rawBackend
-    }
-
-    var includeVisionState by rememberSaveable(group.key) { mutableStateOf(group.engine == EngineKind.LITERT_LM) }
-    var variantId by rememberSaveable(group.key) { mutableStateOf("") }
-    var moeChoice by rememberSaveable(group.key) { mutableStateOf("auto") }
-    var nCpuMoe by rememberSaveable(group.key) { mutableStateOf(0) }
-    var moeCacheMib by rememberSaveable(group.key) { mutableStateOf(512) }
-    var precision by rememberSaveable(group.key) { mutableStateOf("low") }
-    var tuneExpanded by rememberSaveable(group.key) { mutableStateOf(false) }
-    var thinkingMode by rememberSaveable(group.key) { mutableStateOf(false) }
-    val supportsThinking = remember(card.id, card.name, card.family, group.family, group.key) {
-        OpenAiProtocol.supportsThinkingMode(card.id, card.name, card.family, group.family, group.key)
-    }
-    var contextSize by rememberSaveable(card.id) {
-        mutableStateOf(card.defaultContext.coerceIn(2048, 16384))
-    }
-
+    val defaultIncludeVision = card.engine == EngineKind.LITERT_LM && card.supportsVision
     val visionPossibleForCard = card.supportsVision &&
         (card.engine == EngineKind.LITERT_LM || card.variants.any { it.mmprojFile != null })
-    val fittingVariants = remember(
+
+    fun storedFor(v: LocalModelVariant?): ModelRuntimeSettings? =
+        v?.let { runtimeSettings[RuntimeSettingsKeys.forCatalog(card, it)] }
+
+    fun visionChoiceFor(v: LocalModelVariant?): Boolean {
+        val base = storedFor(v)?.includeVision ?: defaultIncludeVision
+        val available = card.supportsVision &&
+            (card.engine == EngineKind.LITERT_LM || v?.mmprojFile != null)
+        return base && available
+    }
+
+    val defaultFitting = remember(
         card.id,
         totalRamBytes,
         availableStorageBytes,
-        includeVisionState,
+        defaultIncludeVision,
         visionPossibleForCard,
     ) {
         ModelFamilyGrouping.fittingVariants(
             entry = card,
             totalRamBytes = totalRamBytes,
             availableStorageBytes = availableStorageBytes,
-            includeMmproj = includeVisionState && visionPossibleForCard,
+            includeMmproj = defaultIncludeVision && visionPossibleForCard,
         )
     }
-    val variant = fittingVariants.firstOrNull { it.id == variantId } ?: fittingVariants.firstOrNull()
-    val visionAvailable = card.supportsVision &&
-        (card.engine == EngineKind.LITERT_LM || variant?.mmprojFile != null)
-    val effectiveIncludeVision = includeVisionState && visionAvailable
+    val initialVariant = card.variants.firstOrNull { it.id == variantId }
+        ?: defaultFitting.firstOrNull()
+        ?: card.variants.firstOrNull()
+    val initialVision = visionChoiceFor(initialVariant)
+    val fittingVariants = remember(
+        card.id,
+        totalRamBytes,
+        availableStorageBytes,
+        initialVision,
+        visionPossibleForCard,
+    ) {
+        ModelFamilyGrouping.fittingVariants(
+            entry = card,
+            totalRamBytes = totalRamBytes,
+            availableStorageBytes = availableStorageBytes,
+            includeMmproj = initialVision && visionPossibleForCard,
+        )
+    }
+    val variant = fittingVariants.firstOrNull { it.id == variantId }
+        ?: fittingVariants.firstOrNull()
+        ?: initialVariant
+    val settingsKey = variant?.let { RuntimeSettingsKeys.forCatalog(card, it) }
+    val storedSettings = variant?.let { runtimeSettings[RuntimeSettingsKeys.forCatalog(card, it)] }
+    val visionAvailable = variant != null && card.supportsVision &&
+        (card.engine == EngineKind.LITERT_LM || variant.mmprojFile != null)
+    val preferredVision = (storedSettings?.includeVision ?: defaultIncludeVision) && visionAvailable
     val modelBytes = variant?.let {
-        ModelFamilyGrouping.sizeBytes(card, it, effectiveIncludeVision)
+        ModelFamilyGrouping.sizeBytes(card, it, preferredVision)
     } ?: 0L
     val isMoe = variant != null && ModelFamilyGrouping.isMoe(card, modelBytes, totalRamBytes)
     val streamingEligible = variant != null && card.engine == EngineKind.LLAMA_CPP &&
@@ -2496,8 +3004,31 @@ private fun FamilyModelCard(
             totalRamBytes = totalRamBytes,
             availableStorageBytes = availableStorageBytes,
         )
-    val moeStreaming = card.engine == EngineKind.LLAMA_CPP && isMoe && streamingEligible &&
-        moeChoice != "off"
+    val resolved = RuntimeSettingsResolver.resolve(
+        stored = storedSettings,
+        defaultBackend = defaultBackend,
+        defaultContext = card.defaultContext,
+        defaultIncludeVision = defaultIncludeVision,
+        engine = card.engine,
+        supportsThinking = supportsThinking,
+        isMoe = isMoe,
+        streamingEligible = streamingEligible,
+        npuSupported = npuSupported,
+    )
+    val effectiveIncludeVision = resolved.includeVision && visionAvailable
+    val moeStreaming = resolved.moeStreaming
+    val contextSize = resolved.contextSize
+    val backend = resolved.hardwareMode
+    val thinkingMode = resolved.thinkingMode
+    val precision = resolved.precision
+    val nCpuMoe = resolved.nCpuMoe
+    val moeCacheMib = resolved.moeCacheMib
+
+    fun updateSettings(transform: (ModelRuntimeSettings) -> ModelRuntimeSettings) {
+        val key = settingsKey ?: return
+        onUpdateRuntimeSettings(key, transform)
+    }
+
     val estimatedRamBytes = variant?.let {
         ModelFamilyGrouping.estimatedRamBytes(
             entry = card,
@@ -2519,6 +3050,18 @@ private fun FamilyModelCard(
             moeStreaming = moeStreaming,
         ),
     )
+    val steppedContext = if (preflight.needsLowRamConfirmation) {
+        PreflightGuard.stepDownContext(
+            currentContext = contextSize,
+            modelBytes = modelBytes,
+            availableRamBytes = availableRamBytes,
+            totalRamBytes = totalRamBytes,
+            engine = card.engine,
+            moeStreaming = moeStreaming,
+        )
+    } else {
+        null
+    }
 
     val installed = variant?.let { v ->
         entries.firstOrNull { it.curatedId == card.id && it.variantId == v.id && it.exists() }
@@ -2766,7 +3309,7 @@ private fun FamilyModelCard(
             SlimCheck(
                 checked = effectiveIncludeVision,
                 label = visionToggleLabel,
-                onChange = { includeVisionState = it },
+                onChange = { checked -> updateSettings { it.withIncludeVision(checked) } },
             )
         }
 
@@ -2799,6 +3342,19 @@ private fun FamilyModelCard(
                 color = statusColor,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
+            )
+        }
+        if (preflight.needsLowRamConfirmation && steppedContext != null &&
+            installed != null && !loaded && !loading && !unloading
+        ) {
+            Spacer(Modifier.height(4.dp))
+            ChoicePill(
+                label = stringResource(
+                    R.string.local_models_reduce_context,
+                    contextShortLabel(steppedContext),
+                ),
+                selected = false,
+                onClick = { updateSettings { it.withContextSize(steppedContext) } },
             )
         }
         Spacer(Modifier.height(7.dp))
@@ -2866,15 +3422,9 @@ private fun FamilyModelCard(
                             onLoad(
                                 installed,
                                 card,
+                                resolved,
                                 effectiveIncludeVision,
-                                contextSize,
-                                backend,
-                                precision,
-                                if (isMoe) nCpuMoe else 0,
-                                moeStreaming,
                                 isMoe,
-                                if (isMoe) moeCacheMib else 0,
-                                if (supportsThinking) thinkingMode else false,
                             )
                         },
                     )
@@ -2941,277 +3491,22 @@ private fun FamilyModelCard(
         // Card-local expandable runtime tuning: keeps the default card compact.
         if (tuneExpanded) {
             Spacer(Modifier.height(8.dp))
-            val panelShape = RoundedCornerShape(11.dp)
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(panelShape)
-                    .background(Palette.Field.copy(alpha = 0.55f))
-                    .border(1.dp, Palette.BorderSoft, panelShape)
-                    .padding(horizontal = 9.dp, vertical = 8.dp),
-            ) {
-                Text(
-                    text = stringResource(R.string.local_models_hardware),
-                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp, letterSpacing = 0.6.sp),
-                    color = Palette.TextFaint,
-                )
-                Spacer(Modifier.height(4.dp))
-                Row(
-                    modifier = Modifier.horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    ChoicePill(
-                        label = stringResource(R.string.local_models_backend_auto),
-                        selected = backend == BackendPreference.AUTO,
-                        onClick = { backendName = BackendPreference.AUTO.name },
-                    )
-                    ChoicePill(
-                        label = stringResource(R.string.local_models_backend_cpu),
-                        selected = backend == BackendPreference.CPU,
-                        onClick = { backendName = BackendPreference.CPU.name },
-                    )
-                    ChoicePill(
-                        label = stringResource(R.string.local_models_backend_gpu),
-                        selected = backend == BackendPreference.GPU,
-                        onClick = { backendName = BackendPreference.GPU.name },
-                    )
-                    if (card.engine == EngineKind.LLAMA_CPP) {
-                        ChoicePill(
-                            label = stringResource(R.string.local_models_backend_hybrid),
-                            selected = backend == BackendPreference.HYBRID,
-                            onClick = { backendName = BackendPreference.HYBRID.name },
-                        )
-                    }
-                    ChoicePill(
-                        label = stringResource(R.string.local_models_backend_npu),
-                        selected = backend == BackendPreference.NPU,
-                        enabled = npuSupported,
-                        onClick = { backendName = BackendPreference.NPU.name },
-                    )
-                }
-                val hardwareNote = when {
-                    backend == BackendPreference.NPU -> runtimeCaps.npuNote.ifBlank {
-                        stringResource(R.string.local_models_litert_gpu_note)
-                    }
-                    card.engine == EngineKind.LITERT_LM && backend == BackendPreference.GPU -> {
-                        if (runtimeCaps.openClAvailable) {
-                            stringResource(R.string.local_models_litert_gpu_note)
-                        } else {
-                            stringResource(R.string.local_models_litert_gpu_note) + " · " + runtimeCaps.openClNote
-                        }
-                    }
-                    card.engine == EngineKind.LITERT_LM -> stringResource(R.string.local_models_litert_cpu_note)
-                    card.engine == EngineKind.MNN && (backend == BackendPreference.GPU || backend == BackendPreference.HYBRID) -> {
-                        if (runtimeCaps.openClAvailable) {
-                            stringResource(R.string.local_models_mnn_gpu_note)
-                        } else {
-                            stringResource(R.string.local_models_mnn_gpu_note) + " · " + runtimeCaps.openClNote
-                        }
-                    }
-                    card.engine == EngineKind.MNN && backend == BackendPreference.AUTO ->
-                        stringResource(R.string.local_models_auto_note)
-                    card.engine == EngineKind.MNN -> stringResource(R.string.local_models_mnn_cpu_note)
-                    backend == BackendPreference.HYBRID -> {
-                        if (runtimeCaps.openClAvailable) {
-                            stringResource(R.string.local_models_hybrid_note)
-                        } else {
-                            stringResource(R.string.local_models_hybrid_note) + " · " + runtimeCaps.openClNote
-                        }
-                    }
-                    backend == BackendPreference.GPU -> {
-                        if (runtimeCaps.openClAvailable) {
-                            stringResource(R.string.local_models_gpu_note)
-                        } else {
-                            runtimeCaps.openClNote.ifBlank {
-                                stringResource(R.string.local_models_opencl_unavailable)
-                            }
-                        }
-                    }
-                    backend == BackendPreference.AUTO -> {
-                        if (runtimeCaps.openClAvailable) {
-                            stringResource(R.string.local_models_gpu_note)
-                        } else {
-                            runtimeCaps.openClNote.ifBlank {
-                                stringResource(R.string.local_models_opencl_unavailable)
-                            }
-                        }
-                    }
-                    else -> stringResource(R.string.local_models_cpu_note)
-                }
-                Spacer(Modifier.height(3.dp))
-                Text(
-                    text = hardwareNote,
-                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                    color = Palette.TextFaint,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-
-                if (supportsThinking) {
-                    Spacer(Modifier.height(7.dp))
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(8.dp))
-                            .clickable { thinkingMode = !thinkingMode }
-                            .padding(vertical = 1.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = stringResource(R.string.local_models_thinking_mode),
-                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
-                                color = Palette.Text,
-                                maxLines = 1,
-                            )
-                            Text(
-                                text = stringResource(
-                                    if (thinkingMode) R.string.local_models_thinking_on
-                                    else R.string.local_models_thinking_off,
-                                ),
-                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
-                                color = Palette.TextFaint,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                        Switch(
-                            checked = thinkingMode,
-                            onCheckedChange = { thinkingMode = it },
-                            modifier = Modifier.scale(0.8f),
-                        )
-                    }
-                }
-
-                if (card.engine == EngineKind.MNN) {
-                    Spacer(Modifier.height(8.dp))
-                    Text(
-                        text = stringResource(R.string.local_models_mnn_precision),
-                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp, letterSpacing = 0.6.sp),
-                        color = Palette.TextFaint,
-                    )
-                    Spacer(Modifier.height(4.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                        listOf(
-                            "low" to stringResource(R.string.local_models_precision_low),
-                            "medium" to stringResource(R.string.local_models_precision_medium),
-                            "high" to stringResource(R.string.local_models_precision_high),
-                        ).forEach { (value, label) ->
-                            ChoicePill(
-                                label = label,
-                                selected = precision == value,
-                                onClick = { precision = value },
-                            )
-                        }
-                    }
-                }
-
-                // Sparse MoE controls ONLY for genuine MoE models.
-                if (isMoe && card.engine == EngineKind.LLAMA_CPP) {
-                    Spacer(Modifier.height(8.dp))
-                    CheckRow(
-                        checked = moeStreaming,
-                        enabled = streamingEligible,
-                        label = stringResource(R.string.local_models_moe_streaming),
-                        onChange = { enabled ->
-                            moeChoice = if (enabled) "on" else "off"
-                        },
-                    )
-                    Spacer(Modifier.height(2.dp))
-                    Text(
-                        text = if (streamingEligible) {
-                            stringResource(R.string.local_models_moe_streaming_hint)
-                        } else {
-                            stringResource(R.string.local_models_moe_streaming_unavailable)
-                        },
-                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                        color = if (streamingEligible) Palette.Yellow else Palette.TextFaint,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Spacer(Modifier.height(6.dp))
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            text = stringResource(R.string.local_models_moe_cpu_layers),
-                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                            color = Palette.TextFaint,
-                            modifier = Modifier.weight(1f),
-                        )
-                        Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                            listOf(0, 16, 32).forEach { layers ->
-                                ChoicePill(
-                                    label = if (layers == 0) {
-                                        stringResource(R.string.local_models_moe_cpu_layers_off)
-                                    } else {
-                                        layers.toString()
-                                    },
-                                    selected = nCpuMoe == layers,
-                                    onClick = { nCpuMoe = layers },
-                                )
-                            }
-                        }
-                    }
-                    Spacer(Modifier.height(7.dp))
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            text = stringResource(R.string.local_models_moe_cache),
-                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                            color = Palette.TextFaint,
-                            modifier = Modifier.weight(1f),
-                        )
-                        Text(
-                            text = stringResource(R.string.local_models_moe_cache_value, moeCacheMib),
-                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = Mono, fontSize = 10.sp),
-                            color = Palette.Accent,
-                        )
-                    }
-                    Spacer(Modifier.height(4.dp))
-                    Row(
-                        modifier = Modifier.horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
-                    ) {
-                        listOf(256, 512, 1024).forEach { mib ->
-                            ChoicePill(
-                                label = stringResource(R.string.local_models_moe_cache_value, mib),
-                                selected = moeCacheMib == mib,
-                                onClick = { moeCacheMib = mib },
-                            )
-                        }
-                    }
-                }
-
-                Spacer(Modifier.height(9.dp))
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        text = stringResource(R.string.local_models_context),
-                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp, letterSpacing = 0.6.sp),
-                        color = Palette.TextFaint,
-                        modifier = Modifier.weight(1f),
-                    )
-                    Text(
-                        text = stringResource(R.string.local_models_ctx_value, contextSize),
-                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = Mono, fontSize = 10.sp),
-                        color = Palette.Accent,
-                    )
-                }
-                Slider(
-                    value = contextSize.toFloat(),
-                    onValueChange = { raw ->
-                        contextSize = ((raw / 512f).roundToInt() * 512).coerceIn(2048, 16384)
-                    },
-                    valueRange = 2048f..16384f,
-                    steps = 27,
-                    modifier = Modifier.fillMaxWidth().height(30.dp),
-                    colors = SliderDefaults.colors(
-                        thumbColor = Palette.Accent,
-                        activeTrackColor = Palette.Accent,
-                        inactiveTrackColor = Palette.Field,
-                        activeTickColor = Palette.OnAccent,
-                        inactiveTickColor = Palette.TextFaint,
-                    ),
-                )
-            }
+            RuntimeTunePanel(
+                engine = card.engine,
+                runtimeCaps = runtimeCaps,
+                resolved = resolved,
+                supportsThinking = supportsThinking,
+                isMoe = isMoe,
+                streamingEligible = streamingEligible,
+                npuSupported = npuSupported,
+                onHardwareMode = { mode -> updateSettings { it.withHardwareMode(mode) } },
+                onThinkingMode = { value -> updateSettings { it.withThinkingMode(value) } },
+                onPrecision = { value -> updateSettings { it.withPrecision(value) } },
+                onMoeStreaming = { value -> updateSettings { it.withMoeStreaming(value) } },
+                onNCpuMoe = { value -> updateSettings { it.withNCpuMoe(value) } },
+                onMoeCacheMib = { value -> updateSettings { it.withMoeCacheMib(value) } },
+                onContextSize = { value -> updateSettings { it.withContextSize(value) } },
+            )
         }
     }
 }

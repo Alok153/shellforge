@@ -106,7 +106,7 @@ fun AppsScreen(onOpenDrawer: () -> Unit = {}, onSubScreenChange: (Boolean) -> Un
         key(app.id) {
             RepairAction(
                 app = app.pkg,
-                error = "Diagnose why ${app.bin} does not open correctly in ShellForge. Its launch log is at ${LinuxLaunchLog.header(app.bin)} inside the guest.",
+                error = "Diagnose why ${app.bin} does not open correctly in AKN Foundry. Its launch log is at ${LinuxLaunchLog.header(app.bin)} inside the guest.",
                 autoOpen = true,
                 onDismissPicker = { repairFor = null },
             )

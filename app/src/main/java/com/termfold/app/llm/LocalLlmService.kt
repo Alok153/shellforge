@@ -557,11 +557,12 @@ class LocalLlmService : Service() {
             -> "CPU (SIMD)"
         }
         EngineKind.LITERT_LM -> when (config.backend) {
-            BackendPreference.AUTO -> "CPU (SIMD)"
-            BackendPreference.CPU -> "CPU (SIMD)"
-            BackendPreference.GPU -> "LiteRT GPU"
-            BackendPreference.HYBRID -> "LiteRT GPU"
-            BackendPreference.NPU -> "LiteRT NPU"
+            BackendPreference.AUTO,
+            BackendPreference.GPU,
+            BackendPreference.HYBRID,
+            -> LiteRtFallback.GPU_LABEL
+            BackendPreference.CPU -> LiteRtFallback.CPU_LABEL
+            BackendPreference.NPU -> LiteRtFallback.NPU_LABEL
         }
         EngineKind.MNN -> when (config.backend) {
             BackendPreference.GPU, BackendPreference.HYBRID -> "MNN OpenCL"

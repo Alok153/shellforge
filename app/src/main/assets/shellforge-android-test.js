@@ -9,8 +9,8 @@
 //   shellforge-android-test mcp              (an MCP server on stdio, for agents)
 //
 // Layer 1 renders screens with Robolectric + Roborazzi on the phone's own CPU, so no emulator or
-// ADB is needed. Layer 2 collects crashes from real debug APKs through ShellForge's debug-only
-// Gradle bridge. Installed by ShellForge; changes here are overwritten.
+// ADB is needed. Layer 2 collects crashes from real debug APKs through AKN Foundry's debug-only
+// Gradle bridge. Installed by AKN Foundry; changes here are overwritten.
 'use strict';
 
 const fs = require('fs');
@@ -751,7 +751,7 @@ function crashesTool(args) {
   const reports = loadCrashes(args.package_name, limit);
   if (!reports.length) {
     return 'No real-device crashes captured' + (args.package_name ? ' for ' + args.package_name : '') + '.\n' +
-      'Enable the crash bridge in ShellForge: Settings -> Device testing -> Android Testing & Debug.\n' +
+      'Enable the crash bridge in AKN Foundry: Settings -> Device testing -> Android Testing & Debug.\n' +
       'Then rebuild and install a debug APK; release builds are never touched.';
   }
   const lines = ['Device crashes (' + reports.length + '):'];
@@ -798,7 +798,7 @@ function installedBridgeTemplate() {
   let template = readIf(BRIDGE_TEMPLATE);
   if (!template) template = readIf(BRIDGE_SCRIPT);
   if (!template) {
-    throw new Error('The crash bridge template is not installed yet. Open ShellForge once, or run shellforge-setup, then try again.');
+    throw new Error('The crash bridge template is not installed yet. Open AKN Foundry once, or run shellforge-setup, then try again.');
   }
   return template.replace(/@SHELLFORGE_PACKAGE@/g, process.env.SHELLFORGE_PACKAGE || 'com.akn.shellforge');
 }
@@ -810,7 +810,7 @@ function enableBridge() {
   if (fs.existsSync(GRADLE_INIT_LINK) || bridgeLinkState().exists) {
     const state = bridgeLinkState();
     if (!state.ours) {
-      throw new Error('Refusing to replace ' + GRADLE_INIT_LINK + ': it is not a ShellForge bridge.');
+      throw new Error('Refusing to replace ' + GRADLE_INIT_LINK + ': it is not an AKN Foundry bridge.');
     }
     fs.rmSync(GRADLE_INIT_LINK, { force: true });
   }
@@ -829,7 +829,7 @@ function enableBridge() {
 function disableBridge() {
   if (bridgeLinkState().exists) {
     if (!bridgeLinkState().ours) {
-      throw new Error('Refusing to remove ' + GRADLE_INIT_LINK + ': it is not a ShellForge bridge.');
+      throw new Error('Refusing to remove ' + GRADLE_INIT_LINK + ': it is not an AKN Foundry bridge.');
     }
     fs.rmSync(GRADLE_INIT_LINK, { force: true });
   }
@@ -875,7 +875,7 @@ const TOOLS = [
   },
   {
     name: 'android_device_crashes',
-    description: 'Read real-device crashes captured by ShellForge\'s zero-ADB debug bridge, with stack trace, app version, thread, and own-process logcat. No ADB or Developer Options needed.',
+    description: 'Read real-device crashes captured by AKN Foundry\'s zero-ADB debug bridge, with stack trace, app version, thread, and own-process logcat. No ADB or Developer Options needed.',
     props: {
       package_name: { type: 'string', description: 'Optional application id, e.g. com.example.app. Omit for all apps.' },
       limit: { type: 'number', description: 'Maximum crash reports to show (default 10).' },
@@ -958,7 +958,7 @@ const HELP = `shellforge-android-test: zero-ADB Android UI tests and crash repor
   init [project]                 scaffold Robolectric 4.18.1 + Roborazzi + a smoke test
   run [project] [--filter PAT]   run testDebugUnitTest, summarize JUnit XML, list new PNGs
   screenshots [project]          list rendered PNGs with paths, test names and timestamps
-  crashes [package]              read real-device crashes captured by ShellForge
+  crashes [package]              read real-device crashes captured by AKN Foundry
   enable-bridge                  turn on the debug-only zero-ADB crash bridge
   disable-bridge                 turn it off for future builds
   bridge-status                  show whether the Gradle init link is active

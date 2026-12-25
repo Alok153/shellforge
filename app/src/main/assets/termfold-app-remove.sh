@@ -13,7 +13,7 @@ if [ -n "${5:-}" ]; then
 fi
 case "$pkg" in
   tigervnc-standalone-server|xauth|openbox|dbus-x11|fonts-dejavu-core|libgl1-mesa-dri|apt|dpkg|bash|curl|ca-certificates|proot|util-linux)
-    echo "$pkg is required by ShellForge."; exit 1 ;;
+    echo "$pkg is required by AKN Foundry."; exit 1 ;;
 esac
 status=$(dpkg-query -W -f='${db:Status-Status}' "$pkg" 2>/dev/null || true)
 case "$status" in

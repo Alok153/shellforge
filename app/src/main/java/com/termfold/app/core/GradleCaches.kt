@@ -54,7 +54,7 @@ object GradleCaches {
         val match = CACHING_LINE.find(current)
         return when {
             match == null -> {
-                val header = "# ShellForge: reuse Gradle build outputs across runs.\n"
+                val header = "# AKN Foundry: reuse Gradle build outputs across runs.\n"
                 when {
                     current.isBlank() -> header + CACHING_PROPERTY + "\n"
                     current.endsWith("\n") -> current + header + CACHING_PROPERTY + "\n"
@@ -70,7 +70,7 @@ object GradleCaches {
     private fun ensureAapt2(current: String): String {
         val lines = current.split('\n')
         if (lines.none { AAPT2_LINE.matches(it) }) {
-            val header = "# ShellForge: use Debian's native ARM64 aapt2 for Android builds.\n"
+            val header = "# AKN Foundry: use Debian's native ARM64 aapt2 for Android builds.\n"
             return when {
                 current.isBlank() -> header + AAPT2_PROPERTY + "\n"
                 current.endsWith("\n") -> current + header + AAPT2_PROPERTY + "\n"
@@ -152,7 +152,7 @@ object GradleCaches {
     }
 
     private val SCRIPT = """
-        |# ShellForge: keep each project's Gradle cache out of the project folder.
+        |# AKN Foundry: keep each project's Gradle cache out of the project folder.
         |# Installed by Settings > Linux environment > Centralize Gradle project caches.
         |shellforge_gradle() {
         |  command gradle --project-cache-dir "${'$'}HOME/.cache/gradle-projects/${'$'}(basename "${'$'}PWD")" "${'$'}@"

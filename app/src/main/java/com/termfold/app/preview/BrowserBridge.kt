@@ -151,7 +151,7 @@ object BrowserBridge {
         if (driver == null) {
             return JSONObject().put(
                 "error",
-                "The browser can only work while ShellForge is on screen (the app, or its bubble opened). " +
+                "The browser can only work while AKN Foundry is on screen (the app, or its bubble opened). " +
                     "The user has been asked to open it; try the command again once they have.",
             )
         }

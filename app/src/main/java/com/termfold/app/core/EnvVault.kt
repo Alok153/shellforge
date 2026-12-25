@@ -93,7 +93,7 @@ object EnvVault {
             .forEach { ordered[it.key] = it.value }
 
         val text = buildString {
-            append("# ShellForge API keys and tokens.\n")
+            append("# AKN Foundry API keys and tokens.\n")
             append("# Sourced by ~/.bashrc. Keep this file private (chmod 600).\n")
             ordered.forEach { (key, value) ->
                 append("export ").append(key).append('=').append(quote(value)).append('\n')
@@ -132,7 +132,7 @@ object EnvVault {
         // Login shells read /etc/profile and its .d directory before ~/.bashrc.
         writeIfChanged(
             File(rootfs, "etc/profile.d/00-shellforge-env.sh"),
-            "# ShellForge: load the API-key vault for login shells.\n$HOOK_BODY\n",
+            "# AKN Foundry: load the API-key vault for login shells.\n$HOOK_BODY\n",
         )
     }
 

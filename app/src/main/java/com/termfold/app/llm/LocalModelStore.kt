@@ -123,26 +123,32 @@ data class LocalModelEntry(
     )
 
     companion object {
-        fun fromJson(json: JSONObject): LocalModelEntry = LocalModelEntry(
-            id = json.getString("id"),
-            name = json.optString("name").ifBlank { json.getString("id") },
-            engine = EngineKind.fromKey(json.optString("engine")) ?: EngineKind.LLAMA_CPP,
-            path = json.getString("path"),
-            sizeBytes = json.optLong("sizeBytes", 0L),
-            source = json.optString("source").ifBlank { "imported" },
-            curatedId = json.optStringOrNull("curatedId"),
-            variantId = json.optStringOrNull("variantId"),
-            variantLabel = json.optString("variantLabel"),
-            mmprojPath = json.optStringOrNull("mmprojPath"),
-            supportsVision = json.optBoolean("supportsVision", false),
-            defaultBackend = BackendPreference.fromKey(json.optString("defaultBackend")),
-            defaultContext = json.optInt("defaultContext", 4096),
-            addedAt = json.optLong("addedAt", 0L),
-            family = json.optString("family"),
-            quant = json.optString("quant"),
-            relativePath = json.optStringOrNull("relativePath"),
-            uriReference = json.optStringOrNull("uriReference"),
-        )
+        fun fromJson(json: JSONObject): LocalModelEntry {
+            val family = json.optString("family")
+            return LocalModelEntry(
+                id = json.getString("id"),
+                name = ModelFamilyGrouping.dedupeTitle(
+                    json.optString("name").ifBlank { json.getString("id") },
+                    family,
+                ),
+                engine = EngineKind.fromKey(json.optString("engine")) ?: EngineKind.LLAMA_CPP,
+                path = json.getString("path"),
+                sizeBytes = json.optLong("sizeBytes", 0L),
+                source = json.optString("source").ifBlank { "imported" },
+                curatedId = json.optStringOrNull("curatedId"),
+                variantId = json.optStringOrNull("variantId"),
+                variantLabel = json.optString("variantLabel"),
+                mmprojPath = json.optStringOrNull("mmprojPath"),
+                supportsVision = json.optBoolean("supportsVision", false),
+                defaultBackend = BackendPreference.fromKey(json.optString("defaultBackend")),
+                defaultContext = json.optInt("defaultContext", 4096),
+                addedAt = json.optLong("addedAt", 0L),
+                family = family,
+                quant = json.optString("quant"),
+                relativePath = json.optStringOrNull("relativePath"),
+                uriReference = json.optStringOrNull("uriReference"),
+            )
+        }
     }
 }
 
@@ -269,7 +275,7 @@ class LocalModelStore(private val context: Context) {
                 val relative = ForgeFactory.relativePath(root, directFile)
                 LocalModelEntry(
                     id = id,
-                    name = displayName.substringBeforeLast('.').ifBlank { displayName },
+                    name = ModelFamilyGrouping.dedupeTitle(displayName.substringBeforeLast('.').ifBlank { displayName }),
                     engine = engine,
                     path = directFile.absolutePath,
                     sizeBytes = size,
@@ -293,7 +299,7 @@ class LocalModelStore(private val context: Context) {
                     ?: 0L
                 LocalModelEntry(
                     id = id,
-                    name = displayName.substringBeforeLast('.').ifBlank { displayName },
+                    name = ModelFamilyGrouping.dedupeTitle(displayName.substringBeforeLast('.').ifBlank { displayName }),
                     engine = engine,
                     path = uri.toString(),
                     sizeBytes = size,
@@ -350,7 +356,7 @@ class LocalModelStore(private val context: Context) {
                 val relative = ForgeFactory.relativePath(root, directDir)
                 LocalModelEntry(
                     id = id,
-                    name = tree.name?.ifBlank { "MNN model" } ?: "MNN model",
+                    name = ModelFamilyGrouping.dedupeTitle(tree.name?.ifBlank { "MNN model" } ?: "MNN model"),
                     engine = EngineKind.MNN,
                     path = directDir.absolutePath,
                     sizeBytes = total,
@@ -371,7 +377,7 @@ class LocalModelStore(private val context: Context) {
                 }
                 LocalModelEntry(
                     id = id,
-                    name = tree.name?.ifBlank { "MNN model" } ?: "MNN model",
+                    name = ModelFamilyGrouping.dedupeTitle(tree.name?.ifBlank { "MNN model" } ?: "MNN model"),
                     engine = EngineKind.MNN,
                     path = uri.toString(),
                     sizeBytes = total,
@@ -536,7 +542,7 @@ class LocalModelStore(private val context: Context) {
         val relative = if (useExternal) ForgeFactory.relativePath(root, File(modelPath)) else null
         val entry = LocalModelEntry(
             id = "${card.id}-${variant.id}",
-            name = "${card.name} · ${variant.label}",
+            name = ModelFamilyGrouping.composeModelTitle(card.name, card.family, variant.label),
             engine = card.engine,
             path = modelPath,
             sizeBytes = total,
@@ -745,6 +751,9 @@ class LocalModelStore(private val context: Context) {
 
         fun modelsDir(context: Context): File =
             File(localDir(context), "models").apply { mkdirs() }
+
+        fun runtimeSettingsFile(context: Context): File =
+            File(localDir(context), "runtime_settings.json")
 
         fun statusFile(context: Context): File = File(localDir(context), "status.json")
         fun serverConfigFile(context: Context): File = File(localDir(context), "server.json")

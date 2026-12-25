@@ -264,6 +264,51 @@ class ModelFamilyGroupingTest {
     }
 
     @Test
+    fun `title dedupe removes repeated Qwen vendor family prefix and preserves variant suffix`() {
+        assertEquals(
+            "Qwen3.5 4B · Q4_K_M",
+            ModelFamilyGrouping.dedupeTitle("Qwen Qwen3.5 4B · Q4_K_M"),
+        )
+        assertEquals(
+            "Qwen3.5 4B · Q4_K_M",
+            ModelFamilyGrouping.dedupeTitle("Qwen3.5 Qwen3.5 4B · Q4_K_M", family = "Qwen3.5"),
+        )
+        assertEquals(
+            "Qwen3.5 4B · Q4_K_M",
+            ModelFamilyGrouping.dedupeTitle("Qwen-Qwen3.5 4B · Q4_K_M", vendor = "Qwen"),
+        )
+        assertEquals("Qwen3.5 4B", ModelFamilyGrouping.dedupeTitle("Qwen3.5 4B"))
+        assertEquals("Google Gemma", ModelFamilyGrouping.dedupeTitle("Google Gemma"))
+        assertEquals(
+            "Qwen3.5 4B · Q4_K_M",
+            ModelFamilyGrouping.composeModelTitle(
+                baseName = "Qwen Qwen3.5 4B",
+                family = "Qwen3.5",
+                variantLabel = "Q4_K_M",
+                vendor = "Qwen",
+            ),
+        )
+        assertEquals(
+            "Qwen3.5 4B · Q4_K_M",
+            ModelFamilyGrouping.composeModelTitle(
+                baseName = "Qwen3.5 4B · Q4_K_M",
+                family = "Qwen3.5",
+                variantLabel = "Q4_K_M",
+            ),
+        )
+        // Stored registry entries also dedupe titles on read.
+        val entry = LocalModelEntry(
+            id = "e1",
+            name = "Qwen Qwen3.5 4B · Q4_K_M",
+            engine = EngineKind.LLAMA_CPP,
+            path = "/x.gguf",
+            sizeBytes = 1L,
+            family = "Qwen3.5",
+        )
+        assertEquals("Qwen3.5 4B · Q4_K_M", LocalModelEntry.fromJson(entry.toJson()).name)
+    }
+
+    @Test
     fun `estimated RAM accounts for mmproj and streaming resident share`() {
         val entry = card("qwen3-30b-a3b", "Qwen3 30B-A3B", size = 18L * 1024 * 1024 * 1024)
         val variant = LocalModelVariant(

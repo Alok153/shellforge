@@ -184,7 +184,7 @@ object LocalWiring {
         }
         val provider = JSONObject()
             .put("npm", "@ai-sdk/openai-compatible")
-            .put("name", "ShellForge Local Models")
+            .put("name", "AKN Foundry Local Models")
             .put(
                 "options",
                 JSONObject()
@@ -224,7 +224,7 @@ object LocalWiring {
             )
         }
         val provider = JSONObject()
-            .put("name", "ShellForge Local Models")
+            .put("name", "AKN Foundry Local Models")
             .put("baseUrl", server.baseUrl)
             .put("api", "openai-completions")
             .put("apiKey", "\$$ENV_TOKEN")

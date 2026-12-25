@@ -1,4 +1,4 @@
-# ShellForge graphical launch helpers.
+# AKN Foundry graphical launch helpers.
 # Prepended to termfold-display.sh at launch time by LinuxLaunchScript; not standalone.
 
 shellforge_now_ms() {

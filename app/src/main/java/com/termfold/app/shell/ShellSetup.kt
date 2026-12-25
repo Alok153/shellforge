@@ -60,7 +60,7 @@ object ShellSetup {
             writeExecutable(File(rootfs, SCRIPT.trimStart('/')), script)
             writeExecutable(
                 File(rootfs, "usr/local/bin/shellforge-setup"),
-                "#!/bin/sh\n# Re-runs ShellForge's environment setup.\nexec /bin/bash $SCRIPT --force \"\$@\"\n",
+                "#!/bin/sh\n# Re-runs AKN Foundry's environment setup.\nexec /bin/bash $SCRIPT --force \"\$@\"\n",
             )
             // Older notes and scripts still call termfold-setup: keep a quiet alias. Prefer a
             // relative symlink; storage that refuses links gets an equivalent tiny wrapper.

@@ -15,6 +15,16 @@ class OpenClProgramCacheTest {
         assertEquals("GGML_OPENCL_KERNEL_CACHE_DIR", OpenClProgramCache.KERNEL_CACHE_ENV)
         assertTrue(env.containsKey("GGML_OPENCL_CACHE_DIR"))
         assertTrue(env.containsKey("CL_CACHE_DIR"))
+        assertTrue(env.containsKey("XDG_CACHE_HOME"))
+        assertEquals(
+            setOf(
+                "GGML_OPENCL_KERNEL_CACHE_DIR",
+                "GGML_OPENCL_CACHE_DIR",
+                "CL_CACHE_DIR",
+                "XDG_CACHE_HOME",
+            ),
+            OpenClProgramCache.CACHE_ENV_KEYS.toSet(),
+        )
         assertEquals(setOf(path), env.values.toSet())
         assertEquals("opencl_cache", OpenClProgramCache.CACHE_SUBDIR)
 

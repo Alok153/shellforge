@@ -236,9 +236,9 @@ class ConfigBuildersTest {
     }
 
     @Test
-    fun `litert config clamps context resolves Auto to CPU and keeps chosen backends`() {
+    fun `litert config clamps context resolves Auto and Hybrid to GPU and keeps explicit CPU and NPU`() {
         val auto = LiteRtConfigBuilder.build(load(EngineKind.LITERT_LM))
-        assertEquals(BackendPreference.CPU, auto.backend)
+        assertEquals(BackendPreference.GPU, auto.backend)
         assertEquals(4096, auto.contextSize)
         assertEquals(4096, auto.maxNumTokens)
         assertEquals(4, auto.threads)
@@ -255,6 +255,16 @@ class ConfigBuildersTest {
         assertEquals(16, gpu.threads)
         assertEquals(LiteRtConfigBuilder.MIN_CONTEXT, gpu.contextSize)
         assertEquals(2048, gpu.maxNumTokens)
+
+        val hybrid = LiteRtConfigBuilder.build(
+            load(EngineKind.LITERT_LM, backend = BackendPreference.HYBRID),
+        )
+        assertEquals(BackendPreference.GPU, hybrid.backend)
+
+        val cpu = LiteRtConfigBuilder.build(
+            load(EngineKind.LITERT_LM, backend = BackendPreference.CPU),
+        )
+        assertEquals(BackendPreference.CPU, cpu.backend)
 
         val npu = LiteRtConfigBuilder.build(
             load(EngineKind.LITERT_LM, contextSize = 65_536, backend = BackendPreference.NPU)

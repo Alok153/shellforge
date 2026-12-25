@@ -1,5 +1,5 @@
 #!/opt/node/bin/node
-// shellforge-sandbox: install, run and inspect an APK in ShellForge's two isolated slots.
+// shellforge-sandbox: install, run and inspect an APK in AKN Foundry's two isolated slots.
 //
 //   shellforge-sandbox status
 //   shellforge-sandbox install ./app-debug.apk
@@ -13,7 +13,7 @@
 //   shellforge-sandbox input com.example.app text "hello"
 //   shellforge-sandbox mcp              (an MCP server on stdio, for agents)
 //
-// The actual slots live in the ShellForge app. This command talks to its loopback bridge; the
+// The actual slots live in the AKN Foundry app. This command talks to its loopback bridge; the
 // port and key are written to ~/.shellforge/sandbox/bridge.json when the app is running.
 // The app bundles an ARM64 libshellforge_sandbox.so runtime. On a device whose ABI cannot load
 // it (for example x86_64), run/stop/crash logs still work, and the Kotlin/Java guest window can
@@ -37,7 +37,7 @@ function readConfig() {
     raw = fs.readFileSync(CONFIG, 'utf8');
   } catch (e) {
     throw new Error(
-      'ShellForge\'s sandbox bridge is not running. Open ShellForge and wait for the Linux ' +
+      'AKN Foundry\'s sandbox bridge is not running. Open AKN Foundry and wait for the Linux ' +
         'environment to be ready, then retry. (Looked for ' + CONFIG + ')',
     );
   }
@@ -135,7 +135,7 @@ async function install(apkPath) {
   const data = await rpc('install', { path: resolved });
   return (
     'Installed ' + data.label + ' (' + data.package + ', ' + (data.version || 'version unknown') + ')\n' +
-    'Copied into ShellForge\'s private cache; not installed into Android.\n' +
+    'Copied into AKN Foundry\'s private cache; not installed into Android.\n' +
     stateSummary(data.state)
   );
 }
@@ -261,7 +261,7 @@ const TOOLS = [
   {
     name: 'sandbox_install',
     run: (args) => install(args.apk_path),
-    description: 'Install an APK into ShellForge\'s private sandbox cache (never into Android) and read its package, label and minSdk. Stop running slots first.',
+    description: 'Install an APK into AKN Foundry\'s private sandbox cache (never into Android) and read its package, label and minSdk. Stop running slots first.',
     props: {
       apk_path: { type: 'string', description: 'Path inside the Linux environment, for example /root/projects/MyApp/app-debug.apk.' },
     },
@@ -373,7 +373,7 @@ function mcp() {
             capabilities: { tools: {} },
             serverInfo: { name: 'shellforge-sandbox', version: VERSION },
             instructions:
-              'Use these tools to run an APK in ShellForge\'s two isolated slot processes. ' +
+              'Use these tools to run an APK in AKN Foundry\'s two isolated slot processes. ' +
               'sandbox_run accepts an APK path or package, sandbox_status reports the active slot ' +
               'and whether the guest window is attached, and sandbox_screenshot/sandbox_input ' +
               'drive that window. A slot keeps running until you call sandbox_stop (or the user ' +
@@ -420,7 +420,7 @@ function mcp() {
 
 // ---- Command line ------------------------------------------------------------------------------
 
-const HELP = `shellforge-sandbox: install and preview an APK in two isolated ShellForge processes.
+const HELP = `shellforge-sandbox: install and preview an APK in two isolated AKN Foundry processes.
 
   status                          APK, active slot, window attachment, last event and RAM
   install <apk>                   copy an APK into the private sandbox cache
@@ -435,7 +435,7 @@ const HELP = `shellforge-sandbox: install and preview an APK in two isolated She
   input <package> text "<text>" | back | home | enter | keyevent <key>
   mcp                             run as an MCP server on stdio
 
-Start ShellForge once so the bridge is running. Slots stay alive in a foreground notification
+Start AKN Foundry once so the bridge is running. Slots stay alive in a foreground notification
 until stopped. The sandbox is experimental; see Settings → APK Sandbox and docs/SANDBOX.md.`;
 
 function cli(argv) {

@@ -65,7 +65,7 @@ object LocalLlmErrors {
         "The local engine reported an error. Open Details for the technical log."
     const val NATIVE_LOAD_REASON = "The native engine library could not be loaded on this device."
     const val OUT_OF_MEMORY_REASON = "Not enough memory is available to load this model."
-    const val PERMISSION_REASON = "ShellForge does not have permission to open that file."
+    const val PERMISSION_REASON = "AKN Foundry does not have permission to open that file."
     const val FILE_NOT_FOUND_REASON = "A required model file or folder could not be found."
     const val MNN_CONFIG_REASON = "The MNN model folder is missing llm_config.json."
     const val GPU_REASON =

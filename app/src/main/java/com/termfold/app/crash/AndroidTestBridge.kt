@@ -59,7 +59,7 @@ object AndroidTestBridge {
             val link = File(rootfs, LINK_GUEST.trimStart('/'))
             val state = linkState(context)
             if (state.exists) {
-                require(state.ours) { "Refusing to remove $LINK_GUEST: it is not a ShellForge bridge." }
+                require(state.ours) { "Refusing to remove $LINK_GUEST: it is not an AKN Foundry bridge." }
                 Files.deleteIfExists(link.toPath())
             }
         }
@@ -74,7 +74,7 @@ object AndroidTestBridge {
         val link = File(rootfs, LINK_GUEST.trimStart('/'))
         val state = linkStateFor(link)
         if (state.exists) {
-            require(state.ours) { "Refusing to replace $LINK_GUEST: it is not a ShellForge bridge." }
+            require(state.ours) { "Refusing to replace $LINK_GUEST: it is not an AKN Foundry bridge." }
             Files.deleteIfExists(link.toPath())
         }
         link.parentFile?.mkdirs()

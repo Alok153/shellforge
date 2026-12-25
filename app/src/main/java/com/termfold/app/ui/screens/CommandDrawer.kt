@@ -347,7 +347,7 @@ internal fun CommandDrawer(
                     Spacer(Modifier.width(10.dp))
                     Column(Modifier.weight(1f)) {
                         Text(
-                            text = "ShellForge",
+                            text = "AKN Foundry",
                             style = MaterialTheme.typography.titleMedium,
                             color = Palette.Text,
                             maxLines = 1,

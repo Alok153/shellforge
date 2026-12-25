@@ -144,6 +144,88 @@ object ModelFamilyGrouping {
         return flavored.ifEmpty { sized }.ifEmpty { group.cards }
     }
 
+    /**
+     * Removes a repeated leading family/vendor prefix from a display title.
+     *
+     * `"Qwen Qwen3.5 4B · Q4_K_M"` -> `"Qwen3.5 4B · Q4_K_M"`, while ordinary names such as
+     * `"Qwen3.5 4B"` or `"Google Gemma"` stay untouched. The variant suffix after `" · "` is
+     * preserved verbatim.
+     */
+    fun dedupeTitle(raw: String, family: String? = null, vendor: String? = null): String {
+        val cleaned = raw.trim().replace(Regex("\\s+"), " ")
+        if (cleaned.isEmpty()) return cleaned
+        val sep = cleaned.indexOf(" · ")
+        val head = if (sep >= 0) cleaned.substring(0, sep).trim() else cleaned
+        val suffix = if (sep >= 0) cleaned.substring(sep) else ""
+        return dedupeTitleHead(head, family, vendor) + suffix
+    }
+
+    private fun dedupeTitleHead(head: String, family: String?, vendor: String?): String {
+        var result = head
+        // Explicit family/vendor set by the catalog card, e.g. family "Qwen3.5" on
+        // "Qwen3.5 Qwen3.5 4B" or vendor "Qwen" on "Qwen Qwen3.5 4B".
+        val prefixes = listOfNotNull(
+            family?.trim()?.takeIf { it.isNotEmpty() },
+            vendor?.trim()?.takeIf { it.isNotEmpty() },
+        )
+        var changed = true
+        while (changed) {
+            changed = false
+            for (prefix in prefixes) {
+                val match = Regex(
+                    "^" + Regex.escape(prefix) + "[\\s/:_-]+(.+)$",
+                    RegexOption.IGNORE_CASE,
+                ).find(result) ?: continue
+                val rest = match.groupValues[1].trim()
+                val normalizedPrefix = normalizeTitleToken(prefix)
+                val normalizedRest = normalizeTitleToken(rest)
+                if (normalizedPrefix.isNotEmpty() && normalizedRest.startsWith(normalizedPrefix)) {
+                    result = rest
+                    changed = true
+                    break
+                }
+            }
+        }
+        // Generic repeated first token: "Qwen Qwen3.5 4B", "Qwen-Qwen3.5 4B" -> "Qwen3.5 4B".
+        changed = true
+        while (changed) {
+            changed = false
+            val match = Regex("^([A-Za-z][A-Za-z0-9]*)[\\s/:_-]+(.+)$").find(result) ?: break
+            val first = match.groupValues[1]
+            val rest = match.groupValues[2].trim()
+            val firstKey = first.lowercase(Locale.US)
+            val restKey = rest.lowercase(Locale.US)
+            if (firstKey.length >= 2 && restKey.startsWith(firstKey) &&
+                restKey.length > firstKey.length
+            ) {
+                result = rest
+                changed = true
+            }
+        }
+        return result.ifBlank { head }
+    }
+
+    private fun normalizeTitleToken(value: String): String =
+        value.lowercase(Locale.US).replace(Regex("[^a-z0-9]+"), "")
+
+    /** Composes `"<name> · <variant>"` without repeating a family prefix or the variant suffix. */
+    fun composeModelTitle(
+        baseName: String,
+        family: String? = null,
+        variantLabel: String? = null,
+        vendor: String? = null,
+    ): String {
+        val base = dedupeTitle(baseName, family, vendor)
+        val variant = variantLabel?.trim().orEmpty()
+        if (variant.isEmpty()) return base
+        if (base.equals(variant, ignoreCase = true) ||
+            base.endsWith(" · $variant", ignoreCase = true)
+        ) {
+            return base
+        }
+        return "$base · $variant"
+    }
+
     fun sizeBytes(entry: LocalModelCatalogEntry, variant: LocalModelVariant, includeMmproj: Boolean): Long =
         variant.sizeBytes + if (includeMmproj) variant.mmprojSizeBytes else 0L
 

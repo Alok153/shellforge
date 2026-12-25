@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name" translatable="false">ShellForge</string>
+    <string name="app_name" translatable="false">AKN Foundry</string>
 
     <string name="folders_title">Projects</string>
     <string name="settings_title">Settings</string>
@@ -84,14 +84,14 @@
     <string name="project_import_desc">Copy a folder from your phone or tablet</string>
     <string name="project_name_hint">Project name</string>
     <string name="project_name_optional">Name (optional)</string>
-    <string name="project_import_note">The folder is copied into ShellForge\'s Linux storage, where every tool works like on a PC. The original stays where it is.</string>
+    <string name="project_import_note">The folder is copied into AKN Foundry\'s Linux storage, where every tool works like on a PC. The original stays where it is.</string>
     <string name="project_choose_folder">Choose folder</string>
     <string name="project_job_working">Setting up %1$s…</string>
     <string name="project_job_done">%1$s is ready</string>
     <string name="project_job_failed">Could not set up %1$s</string>
     <string name="project_open">Open</string>
     <string name="project_delete_title">Delete %1$s?</string>
-    <string name="project_delete_body">The project and all its files are deleted from ShellForge. To keep a copy, save it to your device from Files first (or push it with git).</string>
+    <string name="project_delete_body">The project and all its files are deleted from AKN Foundry. To keep a copy, save it to your device from Files first (or push it with git).</string>
     <string name="fm_upload">Upload files</string>
     <string name="fm_uploading">Uploading…</string>
     <string name="fm_saving">Saving…</string>
@@ -148,12 +148,12 @@
     <string name="img_copied">Image copied</string>
     <string name="img_open_with">Open with</string>
     <string name="img_save">Save</string>
-    <string name="share_title">Save to ShellForge</string>
+    <string name="share_title">Save to AKN Foundry</string>
     <string name="share_body">Choose where to put %1$s.</string>
     <string name="share_home">Home folder (~)</string>
     <string name="share_saved">Saved to %1$s</string>
     <string name="share_nothing">Nothing to save: the other app did not send a file.</string>
-    <string name="share_not_ready">Open ShellForge once to finish setting up Linux, then share again.</string>
+    <string name="share_not_ready">Open AKN Foundry once to finish setting up Linux, then share again.</string>
     <string name="terminal_find">Search the terminal</string>
     <string name="settings_terminal">Terminal colours</string>
     <string name="settings_agents_group">Agents &amp; skills</string>
@@ -172,13 +172,13 @@
 
     <string name="adb_title">ADB Test Device</string>
     <string name="adb_mode_title">Connection target</string>
-    <string name="adb_mode_body">Choose the phone ShellForge should drive. Both modes use Debian\'s adb inside the Linux environment.</string>
+    <string name="adb_mode_body">Choose the phone AKN Foundry should drive. Both modes use Debian\'s adb inside the Linux environment.</string>
     <string name="adb_mode_remote">Remote device</string>
     <string name="adb_mode_remote_caption">Wi-Fi / Hotspot — Recommended</string>
     <string name="adb_mode_local">This device</string>
     <string name="adb_mode_local_caption">Localhost</string>
     <string name="adb_mode_remote_help">Use a second phone on the same Wi-Fi network or hotspot. On that phone, open Developer options → Wireless debugging.</string>
-    <string name="adb_mode_local_help">Use ShellForge\'s own phone as the test device. Enable Developer options → Wireless debugging, then pair through localhost.</string>
+    <string name="adb_mode_local_help">Use AKN Foundry\'s own phone as the test device. Enable Developer options → Wireless debugging, then pair through localhost.</string>
     <string name="adb_setup_title">Set up ADB</string>
     <string name="adb_setup_body">ADB installs automatically the first time you pair or connect. You can start it now instead.</string>
     <string name="adb_setup_action">Install ADB</string>
@@ -198,7 +198,7 @@
     <string name="adb_local_helper_body">Open Developer options → Wireless debugging, tap “Pair device with pairing code”, then read the port and six-digit code. Float this screen as a bubble to keep it visible while the system settings are open.</string>
     <string name="adb_open_settings">Developer options</string>
     <string name="adb_float">Float this screen</string>
-    <string name="adb_float_started">ShellForge will float as a bubble while you use Android settings.</string>
+    <string name="adb_float_started">AKN Foundry will float as a bubble while you use Android settings.</string>
     <string name="adb_float_blocked">Turn on “Float as a bubble” and notifications in Settings first.</string>
     <string name="adb_pair_title">Pair</string>
     <string name="adb_pair_body">On the target phone, open Developer options → Wireless debugging → Pair device with pairing code. Enter the IP address, port and six-digit code shown there.</string>
@@ -237,7 +237,7 @@
     <string name="adb_invalid_code">The pairing code is exactly six digits.</string>
     <string name="adb_shell_not_ready">The Linux environment is still being set up. Open a Shell once, then come back.</string>
     <string name="adb_agents_title">For coding agents</string>
-    <string name="adb_agents_body">Agents in ShellForge can use the shellforge-adb command and MCP server to install APKs, launch apps, read crashes, capture screenshots and drive the UI. The full guide is in the shellforge-adb skill.</string>
+    <string name="adb_agents_body">Agents in AKN Foundry can use the shellforge-adb command and MCP server to install APKs, launch apps, read crashes, capture screenshots and drive the UI. The full guide is in the shellforge-adb skill.</string>
     <string name="terminal_find_hint">Find in terminal</string>
     <string name="terminal_find_none">No matches</string>
     <string name="terminal_find_count">%1$d of %2$d</string>
@@ -248,7 +248,7 @@
     <string name="channel_attention">Needs your attention</string>
     <string name="channel_attention_desc">When an agent asks for permission or rings the terminal bell</string>
     <string name="channel_bubble">Bubble</string>
-    <string name="channel_bubble_desc">ShellForge floating over other apps</string>
+    <string name="channel_bubble_desc">AKN Foundry floating over other apps</string>
     <string name="channel_running">Running sessions</string>
     <string name="channel_running_desc">Keeps agents and shells running in the background</string>
     <string name="channel_sandbox">Sandbox slots</string>
@@ -266,15 +266,15 @@
     <string name="settings_background">While you are elsewhere</string>
     <string name="settings_bubble">Float as a bubble</string>
     <string name="settings_bubble_desc">Leaving the app from a folder or session keeps it floating over other apps, opened where you were.</string>
-    <string name="settings_bubble_blocked">Android is not letting ShellForge bubble yet.</string>
+    <string name="settings_bubble_blocked">Android is not letting AKN Foundry bubble yet.</string>
     <string name="settings_bubble_allow">Allow bubbles</string>
     <string name="settings_notify">Notify when work finishes</string>
     <string name="settings_notify_desc">An alert when an agent finishes or needs permission, or a long command in a shell ends.</string>
-    <string name="settings_notify_blocked">Notifications are turned off for ShellForge.</string>
+    <string name="settings_notify_blocked">Notifications are turned off for AKN Foundry.</string>
     <string name="settings_notify_allow">Turn on</string>
     <string name="settings_battery">Run without battery limits</string>
-    <string name="settings_battery_desc">Stops Android from pausing or closing ShellForge while agents work in the background. Recommended on Lenovo, Xiaomi, Samsung and similar.</string>
-    <string name="settings_battery_off">Android may still pause ShellForge when the screen is off.</string>
+    <string name="settings_battery_desc">Stops Android from pausing or closing AKN Foundry while agents work in the background. Recommended on Lenovo, Xiaomi, Samsung and similar.</string>
+    <string name="settings_battery_off">Android may still pause AKN Foundry when the screen is off.</string>
     <string name="settings_battery_allow">Allow</string>
     <string name="files_delete">Delete</string>
     <string name="files_new_file">New file</string>
@@ -318,7 +318,7 @@
 
     <!-- First-run setup of the bundled Linux environment. -->
     <string name="migrate_title">Switch to Debian</string>
-    <string name="migrate_body">ShellForge now runs on Debian, which is lighter and faster than Ubuntu. Switching takes about a minute and happens on this device.</string>
+    <string name="migrate_body">AKN Foundry now runs on Debian, which is lighter and faster than Ubuntu. Switching takes about a minute and happens on this device.</string>
     <string name="migrate_keeps_title">Kept</string>
     <string name="migrate_keeps">Your projects and files, agent sign-ins, shell history, Node.js and the agent tools you installed.</string>
     <string name="migrate_replaces_title">Replaced</string>
@@ -331,7 +331,7 @@
     <string name="shell_migrate_body">This environment still runs Ubuntu. Debian is lighter and faster, and your files move across.</string>
     <string name="shell_migrate_action">Switch to Debian</string>
     <string name="update_title">Updates</string>
-    <string name="update_current">ShellForge %1$s</string>
+    <string name="update_current">AKN Foundry %1$s</string>
     <string name="update_source">Releases from github.com/%1$s</string>
     <string name="update_hint">Check GitHub for a newer version. It is downloaded here and installed over this one; your projects and files are kept.</string>
     <string name="update_check">Check for updates</string>
@@ -343,14 +343,14 @@
     <string name="update_downloading">Downloading… %1$d%%</string>
     <string name="update_ready">Version %1$s is downloaded and checked. Tap Install to update.</string>
     <string name="update_install">Install</string>
-    <string name="update_allow_install">Allow ShellForge to install apps in the screen that opens, go back, then tap Install again.</string>
-    <string name="update_install_failed">Could not open the installer: %1$s. Allow ShellForge to install apps in Android Settings, then tap Install again.</string>
-    <string name="update_install_failed_generic">Could not open the installer. Allow ShellForge to install apps in Android Settings, then tap Install again.</string>
+    <string name="update_allow_install">Allow AKN Foundry to install apps in the screen that opens, go back, then tap Install again.</string>
+    <string name="update_install_failed">Could not open the installer: %1$s. Allow AKN Foundry to install apps in Android Settings, then tap Install again.</string>
+    <string name="update_install_failed_generic">Could not open the installer. Allow AKN Foundry to install apps in Android Settings, then tap Install again.</string>
     <string name="update_install_status_failed">Install failed: %1$s</string>
     <string name="update_apk_corrupt">Downloaded APK is corrupted or incompatible — tap Check for updates to re-download</string>
     <string name="update_whats_new">What\'s new</string>
     <string name="notify_browser_title">Your agent wants the browser</string>
-    <string name="notify_browser_body">Tap to open ShellForge so it can use the browser.</string>
+    <string name="notify_browser_body">Tap to open AKN Foundry so it can use the browser.</string>
     <string name="running_idle_title">Sessions are idle</string>
     <string name="running_idle_text">Kept open a few more minutes in case you come back.</string>
     <string name="running_active_text">Working while you are in other apps.</string>
@@ -427,7 +427,7 @@
     <string name="custom_command">Command</string>
 
     <string name="about_title">About</string>
-    <string name="about_body">ShellForge runs a real Linux environment inside the app and opens it in the folders you pick, so agents and shell tools start in the right project.</string>
+    <string name="about_body">AKN Foundry runs a real Linux environment inside the app and opens it in the folders you pick, so agents and shell tools start in the right project.</string>
     <string name="version_label">Version</string>
     <string name="preview_title">Preview</string>
     <string name="preview_forward">Forward</string>
@@ -487,7 +487,7 @@
     <string name="fm_details_modified">Modified</string>
     <string name="fm_details_location">Location</string>
     <string name="fm_install_apk">Install APK</string>
-    <string name="fm_install_permission">Allow ShellForge to install apps in the Android screen that just opened, then tap the APK again.</string>
+    <string name="fm_install_permission">Allow AKN Foundry to install apps in the Android screen that just opened, then tap the APK again.</string>
 
     <!-- Settings > Size on disk: the measured breakdown and cache cleaner. -->
     <string name="storage_refresh">Refresh</string>
@@ -527,11 +527,11 @@
     <string name="sandbox_low_ram_note">Below 8 GB: launching a slot can make the whole device lag. You will be asked to confirm.</string>
     <string name="sandbox_apk_group">APK to preview</string>
     <string name="sandbox_no_apk">No APK selected</string>
-    <string name="sandbox_no_apk_hint">Pick an .apk file. It is copied into ShellForge\'s private cache, never installed.</string>
+    <string name="sandbox_no_apk_hint">Pick an .apk file. It is copied into AKN Foundry\'s private cache, never installed.</string>
     <string name="sandbox_choose">Choose</string>
     <string name="sandbox_reading">Reading package metadata…</string>
     <string name="sandbox_apk_size">APK size: %1$s</string>
-    <string name="sandbox_apk_note">The copy is readable only by ShellForge. No install and no package-visibility changes.</string>
+    <string name="sandbox_apk_note">The copy is readable only by AKN Foundry. No install and no package-visibility changes.</string>
     <string name="sandbox_slots_group">Isolated slots</string>
     <string name="sandbox_slot">Slot %1$s</string>
     <string name="sandbox_running">Running</string>
@@ -544,7 +544,7 @@
     <string name="sandbox_logs_refresh">Refresh</string>
     <string name="sandbox_logs_clear">Clear</string>
     <string name="sandbox_logs_empty">No sandbox events yet. Launch a slot to create one.</string>
-    <string name="sandbox_attribution">Process isolation design inspired by NEXTVM (Tanvir Hossain and contributors, Apache-2.0). ShellForge bundles no NEXTVM code.</string>
+    <string name="sandbox_attribution">Process isolation design inspired by NEXTVM (Tanvir Hossain and contributors, Apache-2.0). AKN Foundry bundles no NEXTVM code.</string>
     <string name="sandbox_attribution_link">NEXTVM on GitHub</string>
     <string name="sandbox_low_ram_title">Low memory warning</string>
     <string name="sandbox_low_ram_body">This device reports %1$s of RAM. Two sandbox slots can exhaust memory and freeze other apps. Launch anyway?</string>
@@ -619,7 +619,7 @@
     <string name="free_hub_nvidia_key_hint">Add a free build.nvidia.com key to load the live NVIDIA catalog. The curated models work with a key, too.</string>
     <string name="free_hub_open_keys">Add key</string>
     <string name="free_hub_missing_key_title">API key needed</string>
-    <string name="free_hub_missing_key_body">%1$s needs %2$s for this model. Add it once in Settings &gt; API keys; it is stored only in ShellForge\'s Linux home.</string>
+    <string name="free_hub_missing_key_body">%1$s needs %2$s for this model. Add it once in Settings &gt; API keys; it is stored only in AKN Foundry\'s Linux home.</string>
     <string name="free_hub_missing_key_open">Open API keys</string>
     <string name="free_hub_missing_key_get">Get a key</string>
     <string name="free_hub_missing_key_later">Not now</string>
@@ -723,13 +723,13 @@
     <string name="settings_android_testing_subtitle">UI snapshots · Bridge %1$s · %2$d crash reports</string>
     <string name="android_testing_title">Android Testing &amp; Debug</string>
     <string name="android_testing_intro_title">Test Android apps without ADB</string>
-    <string name="android_testing_intro_body">ShellForge renders screens with Robolectric and Roborazzi on this phone, and can collect crashes from real debug builds. No emulator, no USB debugging, no Developer Options.</string>
+    <string name="android_testing_intro_body">AKN Foundry renders screens with Robolectric and Roborazzi on this phone, and can collect crashes from real debug builds. No emulator, no USB debugging, no Developer Options.</string>
     <string name="android_testing_layer1_title">UI snapshots</string>
     <string name="android_testing_layer1_body">Run shellforge-android-test init and run in a project. Tests render Activities and Compose screens to PNG under build/outputs/roborazzi.</string>
     <string name="android_testing_open_snapshots">Open UI Snapshots</string>
     <string name="android_testing_open_snapshots_body">Compare the latest renders side by side and pinch to zoom.</string>
     <string name="android_testing_bridge_title">Zero-ADB crash bridge</string>
-    <string name="android_testing_bridge_body">Adds a tiny content provider to debug builds only. It sends uncaught exceptions and the app\'s own logcat to ShellForge with an explicit broadcast.</string>
+    <string name="android_testing_bridge_body">Adds a tiny content provider to debug builds only. It sends uncaught exceptions and the app\'s own logcat to AKN Foundry with an explicit broadcast.</string>
     <string name="android_testing_bridge_toggle">Auto-inject Zero-ADB Crash Bridge into Debug APKs</string>
     <string name="android_testing_bridge_on">Bridge on</string>
     <string name="android_testing_bridge_off">Bridge off</string>
@@ -756,9 +756,9 @@
 
     <!-- Zero-ADB crash notification. -->
     <string name="channel_crash">Captured crashes</string>
-    <string name="channel_crash_desc">Crashes from debug builds that use ShellForge\'s zero-ADB bridge.</string>
+    <string name="channel_crash_desc">Crashes from debug builds that use AKN Foundry\'s zero-ADB bridge.</string>
     <string name="notify_crash_title">Crash captured from %1$s</string>
-    <string name="notify_crash_body">Tap to open in ShellForge</string>
+    <string name="notify_crash_body">Tap to open in AKN Foundry</string>
     <string name="unknown_app">unknown app</string>
 
     <!-- UI Snapshots gallery. -->
@@ -796,7 +796,7 @@
     <string name="mirror_saved">Saved. Run apt update in a shell to refresh packages.</string>
     <string name="mirror_failed">Check the HTTP or HTTPS address and the Debian sources file.</string>
     <string name="tour_replay">Setup and guided tour</string>
-    <string name="tour_welcome">Welcome to ShellForge</string>
+    <string name="tour_welcome">Welcome to AKN Foundry</string>
     <string name="tour_welcome_body">Debian is ready. Pick a theme for the app and all your terminals. You can change it later in Settings.</string>
     <string name="tour_shell">Open your first shell</string>
     <string name="tour_shell_body">Tap + in Projects, create a folder, then open Shell. Keep the app open while it downloads the coding tools. At the prompt, try this command to see your location and files.</string>
@@ -913,7 +913,7 @@
     <string name="local_models_downloading">Downloading %1$d%%</string>
     <string name="local_models_delete">Remove</string>
     <string name="local_models_delete_title">Remove model?</string>
-    <string name="local_models_delete_body">Delete %1$s from ShellForge storage? You can download or import it again later.</string>
+    <string name="local_models_delete_body">Delete %1$s from AKN Foundry storage? You can download or import it again later.</string>
     <string name="local_models_cancel">Cancel</string>
     <string name="local_models_downloaded">Downloaded %1$s</string>
     <string name="local_models_load_started">Loading %1$s…</string>
@@ -944,7 +944,7 @@
     <string name="local_models_invalid_config">The Local Models service received an invalid configuration.</string>
 
     <string name="local_models_storage_title">Shared AKN ForgeFactory storage</string>
-    <string name="local_models_storage_body">Allow All Files Access so ShellForge can download directly to /storage/emulated/0/AKN ForgeFactory and auto-discover models already there without copying them into app storage.</string>
+    <string name="local_models_storage_body">Allow All Files Access so AKN Foundry can download directly to /storage/emulated/0/AKN ForgeFactory and auto-discover models already there without copying them into app storage.</string>
     <string name="local_models_storage_grant">Grant All Files Access for AKN ForgeFactory</string>
     <string name="local_models_storage_granted">AKN ForgeFactory access enabled.</string>
     <string name="local_models_storage_scanned">Scanned AKN ForgeFactory: %1$d model file(s) found.</string>
@@ -1018,4 +1018,5 @@
     <string name="local_models_backend_short_gpu">GPU</string>
     <string name="local_models_backend_short_hybrid">Hybrid</string>
     <string name="local_models_backend_short_npu">NPU</string>
+    <string name="local_models_reduce_context">Reduce context to %1$s</string>
 </resources>

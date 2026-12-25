@@ -235,6 +235,11 @@ object BackendReason {
         ) {
             return cleanNote
         }
+        if (lowerLabel.startsWith("litert-lm")) {
+            // Exact LiteRT-LM labels: "LiteRT-LM · CPU" / "LiteRT-LM · GPU" / "LiteRT-LM · NPU".
+            if (lowerLabel.contains("cpu") && cleanNote.isNotBlank()) return cleanNote
+            return cleanLabel
+        }
         if (lowerLabel.contains("opencl") && !lowerLabel.contains("cpu") &&
             !lowerNote.contains("failed") && !lowerNote.contains("unavailable")
         ) {

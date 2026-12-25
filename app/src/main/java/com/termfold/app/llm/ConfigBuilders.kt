@@ -145,7 +145,7 @@ object LlamaConfigBuilder {
 
 data class LiteRtEngineSpec(
     val modelPath: String,
-    /** Effective backend passed to LiteRT-LM; Auto resolves to CPU for a safe default. */
+    /** Effective backend passed to LiteRT-LM; Auto prefers GPU and falls back to CPU. */
     val backend: BackendPreference,
     val threads: Int,
     val contextSize: Int,
@@ -164,7 +164,8 @@ object LiteRtConfigBuilder {
         val effectiveBackend = when (config.backend) {
             BackendPreference.NPU -> BackendPreference.NPU
             BackendPreference.GPU, BackendPreference.HYBRID -> BackendPreference.GPU
-            BackendPreference.AUTO, BackendPreference.CPU -> BackendPreference.CPU
+            BackendPreference.AUTO -> BackendPreference.GPU
+            BackendPreference.CPU -> BackendPreference.CPU
         }
         return LiteRtEngineSpec(
             modelPath = config.modelPath,

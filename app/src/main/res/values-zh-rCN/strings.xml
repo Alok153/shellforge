@@ -81,14 +81,14 @@
     <string name="project_import_desc">从手机或平板复制一个文件夹</string>
     <string name="project_name_hint">项目名称</string>
     <string name="project_name_optional">名称（可选）</string>
-    <string name="project_import_note">文件夹会被复制到 ShellForge 的 Linux 存储中，所有工具都像在电脑上一样运行。原文件夹保持不变。</string>
+    <string name="project_import_note">文件夹会被复制到 AKN Foundry 的 Linux 存储中，所有工具都像在电脑上一样运行。原文件夹保持不变。</string>
     <string name="project_choose_folder">选择文件夹</string>
     <string name="project_job_working">正在准备 %1$s…</string>
     <string name="project_job_done">%1$s 已就绪</string>
     <string name="project_job_failed">无法准备 %1$s</string>
     <string name="project_open">打开</string>
     <string name="project_delete_title">删除 %1$s？</string>
-    <string name="project_delete_body">项目及其所有文件都会从 ShellForge 中删除。如需保留副本，请先在“文件”中将其保存到设备（或用 git 推送）。</string>
+    <string name="project_delete_body">项目及其所有文件都会从 AKN Foundry 中删除。如需保留副本，请先在“文件”中将其保存到设备（或用 git 推送）。</string>
     <string name="fm_upload">上传文件</string>
     <string name="fm_uploading">正在上传…</string>
     <string name="fm_saving">正在保存…</string>
@@ -145,12 +145,12 @@
     <string name="img_copied">图片已复制</string>
     <string name="img_open_with">打开方式</string>
     <string name="img_save">保存</string>
-    <string name="share_title">保存到 ShellForge</string>
+    <string name="share_title">保存到 AKN Foundry</string>
     <string name="share_body">选择 %1$s 的保存位置。</string>
     <string name="share_home">主文件夹 (~)</string>
     <string name="share_saved">已保存到 %1$s</string>
     <string name="share_nothing">没有可保存的内容：另一个应用没有发送文件。</string>
-    <string name="share_not_ready">请先打开一次 ShellForge 以完成 Linux 设置，然后再分享。</string>
+    <string name="share_not_ready">请先打开一次 AKN Foundry 以完成 Linux 设置，然后再分享。</string>
     <string name="terminal_find">在终端中搜索</string>
     <string name="settings_terminal">终端配色</string>
     <string name="terminal_find_hint">在终端中查找</string>
@@ -163,7 +163,7 @@
     <string name="channel_attention">需要你处理</string>
     <string name="channel_attention_desc">当代理请求权限或终端发出提示音时</string>
     <string name="channel_bubble">气泡</string>
-    <string name="channel_bubble_desc">悬浮在其他应用上方的 ShellForge</string>
+    <string name="channel_bubble_desc">悬浮在其他应用上方的 AKN Foundry</string>
     <string name="channel_running">正在运行的会话</string>
     <string name="channel_running_desc">让代理和 Shell 在后台持续运行</string>
     <string name="bubble_you">你</string>
@@ -179,15 +179,15 @@
     <string name="settings_background">当你离开时</string>
     <string name="settings_bubble">以气泡悬浮</string>
     <string name="settings_bubble_desc">从文件夹或会话离开应用时，它会悬浮在其他应用上方，并在你离开的地方打开。</string>
-    <string name="settings_bubble_blocked">Android 暂未允许 ShellForge 以气泡显示。</string>
+    <string name="settings_bubble_blocked">Android 暂未允许 AKN Foundry 以气泡显示。</string>
     <string name="settings_bubble_allow">允许气泡</string>
     <string name="settings_notify">工作完成时通知</string>
     <string name="settings_notify_desc">当代理完成或请求权限，或 Shell 中的长命令结束时提醒你。</string>
-    <string name="settings_notify_blocked">ShellForge 的通知已关闭。</string>
+    <string name="settings_notify_blocked">AKN Foundry 的通知已关闭。</string>
     <string name="settings_notify_allow">开启</string>
     <string name="settings_battery">不受电池限制运行</string>
-    <string name="settings_battery_desc">防止 Android 在代理于后台工作时暂停或关闭 ShellForge。建议在联想、小米、三星等设备上开启。</string>
-    <string name="settings_battery_off">屏幕关闭时，Android 仍可能暂停 ShellForge。</string>
+    <string name="settings_battery_desc">防止 Android 在代理于后台工作时暂停或关闭 AKN Foundry。建议在联想、小米、三星等设备上开启。</string>
+    <string name="settings_battery_off">屏幕关闭时，Android 仍可能暂停 AKN Foundry。</string>
     <string name="settings_battery_allow">允许</string>
     <string name="files_delete">删除</string>
     <string name="files_new_file">新建文件</string>
@@ -227,7 +227,7 @@
     <string name="cd_home">文件夹</string>
     <string name="cd_settings">设置</string>
     <string name="migrate_title">切换到 Debian</string>
-    <string name="migrate_body">ShellForge 现在基于 Debian，比 Ubuntu 更轻更快。切换大约需要一分钟，并在本设备上完成。</string>
+    <string name="migrate_body">AKN Foundry 现在基于 Debian，比 Ubuntu 更轻更快。切换大约需要一分钟，并在本设备上完成。</string>
     <string name="migrate_keeps_title">保留</string>
     <string name="migrate_keeps">你的项目和文件、代理登录状态、Shell 历史记录、Node.js 以及你安装的代理工具。</string>
     <string name="migrate_replaces_title">替换</string>
@@ -239,7 +239,7 @@
     <string name="migrate_working_body">请保持应用打开。你的项目和文件会被移到新系统，然后删除 Ubuntu。</string>
     <string name="shell_migrate_body">此环境仍在使用 Ubuntu。Debian 更轻更快，你的文件会一并迁移。</string>
     <string name="shell_migrate_action">切换到 Debian</string>
-    <string name="update_current">ShellForge %1$s</string>
+    <string name="update_current">AKN Foundry %1$s</string>
     <string name="update_hint">到 GitHub 检查是否有新版本。新版本会在此下载并覆盖安装，你的项目和文件会保留。</string>
     <string name="update_check">检查更新</string>
     <string name="update_checking">正在检查更新…</string>
@@ -250,10 +250,10 @@
     <string name="update_downloading">正在下载… %1$d%%</string>
     <string name="update_ready">版本 %1$s 已下载并校验。点按“安装”进行更新。</string>
     <string name="update_install">安装</string>
-    <string name="update_allow_install">在打开的页面中允许 ShellForge 安装应用，返回后再次点按“安装”。</string>
+    <string name="update_allow_install">在打开的页面中允许 AKN Foundry 安装应用，返回后再次点按“安装”。</string>
     <string name="update_whats_new">更新内容</string>
     <string name="notify_browser_title">你的代理需要浏览器</string>
-    <string name="notify_browser_body">点按以打开 ShellForge，让它使用浏览器。</string>
+    <string name="notify_browser_body">点按以打开 AKN Foundry，让它使用浏览器。</string>
     <string name="running_idle_title">会话空闲</string>
     <string name="running_idle_text">再保持几分钟，以便你返回。</string>
     <string name="running_active_text">你在其他应用时仍在工作。</string>
@@ -275,7 +275,7 @@
     <string name="session_preset_custom">自定义</string>
     <string name="custom_command">命令</string>
     <string name="about_title">关于</string>
-    <string name="about_body">ShellForge 在应用内运行真正的 Linux 环境，并在你选择的文件夹中打开，让代理和 Shell 工具直接在正确的项目里启动。</string>
+    <string name="about_body">AKN Foundry 在应用内运行真正的 Linux 环境，并在你选择的文件夹中打开，让代理和 Shell 工具直接在正确的项目里启动。</string>
     <string name="version_label">版本</string>
     <string name="preview_title">预览</string>
     <string name="preview_forward">前进</string>
@@ -315,4 +315,5 @@
     <string name="acp_history_delete_confirm">删除此会话？</string>
     <string name="acp_agent_unsupported_title">在 Android 上无法以聊天方式使用</string>
     <string name="acp_antigravity_unsupported">Google Antigravity 的聊天服务器无法在 Android 上运行。请在 Shell 会话中使用 agy 命令。你可以删除此聊天会话。</string>
+    <string name="local_models_reduce_context">将上下文降低至 %1$s</string>
 </resources>

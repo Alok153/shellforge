@@ -14,9 +14,12 @@ import kotlin.math.roundToLong
  * Real RAM + free-storage preflight used before every model download and load.
  *
  * Downloads are gated by storage only: Android's momentary `availMem` is a cache-accounting
- * number, not a reason to refuse a multi-GB download on a 16 GB phone. Loading is gated by the
- * 65% total-RAM budget and, when free RAM is momentarily tight on a >=12 GB device, asks for an
- * explicit "load anyway" confirmation instead of hard-blocking.
+ * number, not a reason to refuse a multi-GB download on a 16 GB phone.
+ *
+ * Loading hard-blocks only when the model genuinely cannot fit: an estimate above 85% of the
+ * device's physical RAM (dense/non-MoE models), an `availMem` below 768 MB, or a MoE disk-streaming
+ * model on a phone with less than 12 GB total RAM. Between 85% of `availMem` and the physical-RAM
+ * budget the UI shows an amber "Tight RAM" warning and still lets the user tap Load anyway.
  */
 data class PreflightRequest(
     val modelBytes: Long,
@@ -27,8 +30,9 @@ data class PreflightRequest(
     val runtimeOverheadBytes: Long = PreflightGuard.DEFAULT_RUNTIME_OVERHEAD_BYTES,
     val storageHeadroomBytes: Long = PreflightGuard.DEFAULT_STORAGE_HEADROOM_BYTES,
     val ramBudgetFraction: Double = PreflightGuard.RAM_BUDGET_FRACTION,
+    @Suppress("UNUSED_PARAMETER")
     val ramWarnFraction: Double = PreflightGuard.RAM_WARN_FRACTION,
-    /** ActivityManager.MemoryInfo.totalMem; 0 keeps the legacy availMem-only rule for tests. */
+    /** ActivityManager.MemoryInfo.totalMem; 0 keeps the legacy availMem-only soft rule for tests. */
     val totalRamBytes: Long = 0L,
     val totalRamBudgetFraction: Double = PreflightGuard.TOTAL_RAM_BUDGET_FRACTION,
     /** Large MoE disk streaming: keep routed experts mmap-backed and budget only resident RAM. */
@@ -45,6 +49,7 @@ data class PreflightResult(
     val requiredStorageBytes: Long,
     val availableRamBytes: Long,
     val availableStorageBytes: Long,
+    /** False in the soft "tight RAM" zone as well as when hard-blocked. */
     val availableRamOk: Boolean,
     val freeSpaceOk: Boolean,
     val ramWarning: Boolean,
@@ -55,6 +60,7 @@ data class PreflightResult(
     val totalRamBytes: Long = 0L,
     val totalRamLimitBytes: Long = 0L,
     val totalRamOk: Boolean = true,
+    /** True when only 85% of current `availMem` is exceeded: show Tight RAM + Load anyway. */
     val needsLowRamConfirmation: Boolean = false,
     /** Yellow, non-blocking download note when RAM is tight but storage is fine. */
     val downloadAdvisory: String? = null,
@@ -62,9 +68,13 @@ data class PreflightResult(
     val residentModelBytes: Long = 0L,
     /** Shared AKN ForgeFactory is unwritable because MANAGE_EXTERNAL_STORAGE is missing. */
     val storageAccessRequired: Boolean = false,
+    /** True when availMem is below the 768 MB hard safety floor. */
+    val criticallyLowRam: Boolean = false,
 ) {
-    /** Load needs storage plus the hard total-RAM budget; low momentary RAM may be overridden. */
-    val canLoad: Boolean get() = freeSpaceOk && totalRamOk && (availableRamOk || needsLowRamConfirmation)
+    /** Hard load gate: storage + physical RAM budget + critically low floor; soft RAM is overridable. */
+    val canLoad: Boolean
+        get() = freeSpaceOk && totalRamOk && !criticallyLowRam &&
+            (availableRamOk || needsLowRamConfirmation)
 
     /** Download is deliberately independent of momentary availMem. */
     val canDownload: Boolean get() = freeSpaceOk
@@ -72,17 +82,21 @@ data class PreflightResult(
 
 object PreflightGuard {
 
-    /** 75% of real ActivityManager.MemoryInfo.availMem. */
-    const val RAM_BUDGET_FRACTION = 0.75
-    const val RAM_WARN_FRACTION = 0.60
+    /** Soft budget: 85% of real ActivityManager.MemoryInfo.availMem. */
+    const val RAM_BUDGET_FRACTION = 0.85
+    const val RAM_WARN_FRACTION = 0.85
 
-    /** A model should never ask for more than 65% of the device's physical RAM. */
-    const val TOTAL_RAM_BUDGET_FRACTION = 0.65
+    /** A dense/non-MoE model should never ask for more than 85% of the device's physical RAM. */
+    const val TOTAL_RAM_BUDGET_FRACTION = 0.85
 
-    /** Phones with at least 12 GB can usually reclaim cached pages; smaller phones stay strict. */
+    /** Hard floor: below this free RAM the device cannot safely load a local model at all. */
+    const val CRITICAL_AVAILABLE_RAM_BYTES = 768L * 1024 * 1024
+
+    /** Phones with at least 12 GB can use MoE disk streaming; smaller phones stay strict. */
     const val LOW_RAM_OVERRIDE_MIN_TOTAL_BYTES = 12L * 1024 * 1024 * 1024
 
-    const val LOW_RAM_NOW_WARNING = "Low free RAM right now — close background apps or load anyway"
+    const val TIGHT_RAM_WARNING = "Tight RAM — background apps may be closed"
+    const val LOW_RAM_NOW_WARNING = TIGHT_RAM_WARNING
 
     const val FORGE_FACTORY_ACCESS_PROMPT = "Grant All Files Access for AKN ForgeFactory"
 
@@ -97,6 +111,51 @@ object PreflightGuard {
         EngineKind.MNN -> 32_768L
     }
 
+    /**
+     * Next lower context step for the soft-RAM "reduce context" offer: 8192 -> 4096, 4096 -> 2048.
+     * Returns null once the minimum safe context is reached.
+     */
+    fun stepDownContext(currentContext: Int, minContext: Int = 2048): Int? {
+        val current = currentContext.coerceAtLeast(minContext)
+        val stepped = ((current / 2) / 512) * 512
+        return stepped.takeIf { it >= minContext && it < current }
+    }
+
+    /**
+     * Step-down context that actually fits back inside the 85% soft RAM budgets when possible.
+     * Falls back to the next lower step (for example 8192 -> 4096) so the UI can still offer a
+     * smaller KV cache under tight RAM.
+     */
+    fun stepDownContext(
+        currentContext: Int,
+        modelBytes: Long,
+        availableRamBytes: Long,
+        totalRamBytes: Long = 0L,
+        engine: EngineKind = EngineKind.LLAMA_CPP,
+        moeStreaming: Boolean = false,
+        kvBytesPerToken: Long = defaultKvBytesPerToken(engine),
+        minContext: Int = 2048,
+    ): Int? {
+        var candidate = stepDownContext(currentContext, minContext) ?: return null
+        val nextStep = candidate
+        while (candidate >= minContext) {
+            val result = check(
+                PreflightRequest(
+                    modelBytes = modelBytes,
+                    contextSize = candidate,
+                    availableRamBytes = availableRamBytes,
+                    availableStorageBytes = Long.MAX_VALUE / 2,
+                    kvBytesPerToken = kvBytesPerToken,
+                    totalRamBytes = totalRamBytes,
+                    moeStreaming = moeStreaming,
+                ),
+            )
+            if (result.availableRamOk && result.totalRamOk) return candidate
+            candidate = stepDownContext(candidate, minContext) ?: break
+        }
+        return nextStep
+    }
+
     fun check(request: PreflightRequest): PreflightResult {
         val modelBytes = max(0L, request.modelBytes)
         val streaming = request.moeStreaming
@@ -107,9 +166,12 @@ object PreflightGuard {
         val kvBytes = max(0L, request.kvBytesPerToken) * nCtx
         val overhead = max(0L, request.runtimeOverheadBytes)
         val estimatedRam = residentModel + kvBytes + overhead
+
+        val avail = max(0L, request.availableRamBytes)
         val budgetFraction = request.ramBudgetFraction.coerceIn(0.05, 1.0)
-        val limit = (max(0L, request.availableRamBytes) * budgetFraction).toLong()
+        val limit = (avail * budgetFraction).toLong()
         val availableRamOk = estimatedRam <= limit
+        val criticallyLow = avail < CRITICAL_AVAILABLE_RAM_BYTES
 
         val totalRam = max(0L, request.totalRamBytes)
         val hasTotalRam = totalRam > 0L
@@ -117,27 +179,28 @@ object PreflightGuard {
         val totalLimit = if (hasTotalRam) (totalRam * totalBudgetFraction).toLong() else 0L
         val streamingNeedsLargePhone = streaming && hasTotalRam &&
             totalRam < MoeDetector.MIN_STREAMING_TOTAL_RAM_BYTES
-        val totalRamOk = (!hasTotalRam || estimatedRam <= totalLimit) && !streamingNeedsLargePhone
-        val lowFreeRamOverride = hasTotalRam &&
-            totalRam >= LOW_RAM_OVERRIDE_MIN_TOTAL_BYTES &&
-            !availableRamOk &&
-            totalRamOk
+        val denseOverPhysicalBudget = hasTotalRam && estimatedRam > totalLimit
+        val totalRamOk = !denseOverPhysicalBudget && !streamingNeedsLargePhone
 
         val storageAccessMissing = request.storageAccessRequired
         val rawStorage = max(0L, request.availableStorageBytes)
         val requiredStorage = modelBytes + max(0L, request.storageHeadroomBytes)
         val freeSpaceOk = !storageAccessMissing && rawStorage >= requiredStorage
-        val warnLimit = (max(0L, request.availableRamBytes) * request.ramWarnFraction.coerceIn(0.0, budgetFraction)).toLong()
+
+        // Tight RAM is the soft zone above 85% of momentary availMem. Only offer "Load anyway"
+        // when the physical-RAM budget still permits the model and we are above the 768 MB floor.
+        val needsLowRamConfirmation = !criticallyLow && !availableRamOk && totalRamOk
+
+        val criticalWarning = "Not enough free RAM right now — " +
+            "${formatBytes(avail)} available (768 MB minimum). Close background apps and try again."
         val warning = when {
             streamingNeedsLargePhone -> "MoE Disk Streaming needs at least 12 GB of total RAM " +
                 "(${formatBytes(totalRam)} detected). Choose a smaller model."
-            !totalRamOk -> "Estimated RAM ${formatBytes(estimatedRam)} exceeds 65% of this device's " +
-                "${formatBytes(totalRam)} total RAM (${formatBytes(totalLimit)}). Choose a smaller model or quant."
-            lowFreeRamOverride -> LOW_RAM_NOW_WARNING
-            !availableRamOk -> "Estimated RAM ${formatBytes(estimatedRam)} exceeds the 75% safe limit " +
-                "${formatBytes(limit)} of ${formatBytes(request.availableRamBytes)} available."
-            estimatedRam > warnLimit -> "Estimated RAM ${formatBytes(estimatedRam)} is above " +
-                "${(request.ramWarnFraction * 100).toInt()}% of currently available RAM."
+            denseOverPhysicalBudget -> "Estimated RAM ${formatBytes(estimatedRam)} exceeds 85% of this " +
+                "device's ${formatBytes(totalRam)} total RAM (${formatBytes(totalLimit)}). " +
+                "Choose a smaller model or quant."
+            criticallyLow -> criticalWarning
+            !availableRamOk -> TIGHT_RAM_WARNING
             else -> null
         }
         val blockReason = when {
@@ -146,17 +209,16 @@ object PreflightGuard {
                 "${formatBytes(rawStorage)} free."
             streamingNeedsLargePhone -> "MoE Disk Streaming needs at least 12 GB total RAM " +
                 "(device has ${formatBytes(totalRam)})."
-            !totalRamOk -> "Not enough device RAM: estimated ${formatBytes(estimatedRam)} " +
-                "(model + KV cache + runtime) exceeds 65% of ${formatBytes(totalRam)} total RAM."
-            !availableRamOk && !lowFreeRamOverride -> "Not enough available RAM: estimated ${formatBytes(estimatedRam)} " +
-                "(model + KV cache + runtime) exceeds 75% of ${formatBytes(request.availableRamBytes)} available."
+            denseOverPhysicalBudget -> "Not enough device RAM: estimated ${formatBytes(estimatedRam)} " +
+                "(model + KV cache + runtime) exceeds 85% of ${formatBytes(totalRam)} total RAM."
+            criticallyLow -> criticalWarning
             else -> null
         }
         val downloadAdvisory = when {
             storageAccessMissing -> null
             !freeSpaceOk -> null
             streamingNeedsLargePhone -> null
-            !totalRamOk -> "This model is estimated at ${formatBytes(estimatedRam)}, above the 65% " +
+            denseOverPhysicalBudget -> "This model is estimated at ${formatBytes(estimatedRam)}, above the 85% " +
                 "device-RAM budget (${formatBytes(totalLimit)}). You can still download it, but it may not load here."
             !availableRamOk -> "Low free RAM right now. You can still download it; close background apps before loading."
             else -> null
@@ -166,11 +228,11 @@ object PreflightGuard {
             estimatedRamBytes = estimatedRam,
             ramLimitBytes = limit,
             requiredStorageBytes = requiredStorage,
-            availableRamBytes = max(0L, request.availableRamBytes),
+            availableRamBytes = avail,
             availableStorageBytes = rawStorage,
-            availableRamOk = availableRamOk,
+            availableRamOk = availableRamOk && !criticallyLow,
             freeSpaceOk = freeSpaceOk,
-            ramWarning = warning != null && availableRamOk,
+            ramWarning = warning != null,
             ramOverLimitBytes = max(0L, estimatedRam - limit),
             storageShortfallBytes = if (storageAccessMissing) 0L else max(0L, requiredStorage - rawStorage),
             warning = warning,
@@ -178,11 +240,12 @@ object PreflightGuard {
             totalRamBytes = totalRam,
             totalRamLimitBytes = totalLimit,
             totalRamOk = totalRamOk,
-            needsLowRamConfirmation = lowFreeRamOverride,
+            needsLowRamConfirmation = needsLowRamConfirmation,
             downloadAdvisory = downloadAdvisory,
             moeStreaming = streaming,
             residentModelBytes = residentModel,
             storageAccessRequired = storageAccessMissing,
+            criticallyLowRam = criticallyLow,
         )
     }
 

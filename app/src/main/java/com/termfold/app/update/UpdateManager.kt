@@ -152,7 +152,7 @@ object UpdateManager {
                 State.Available(
                     Release(
                         version = version,
-                        name = prefs.getString("latest_name", "ShellForge $version").orEmpty(),
+                        name = prefs.getString("latest_name", "AKN Foundry $version").orEmpty(),
                         notes = prefs.getString("latest_notes", "").orEmpty(),
                         url = prefs.getString("latest_url", "").orEmpty(),
                         sha256 = prefs.getString("latest_sha", null),
@@ -864,7 +864,7 @@ object UpdateManager {
         }
         if (!signedByUs(context, part)) {
             part.delete()
-            throw IOException("The download is not signed with ShellForge's release key; discarded.")
+            throw IOException("The download is not signed with AKN Foundry's release key; discarded.")
         }
         val archive = apkVersion(context, part)
         if (archive != null && shouldDiscardUpdate(

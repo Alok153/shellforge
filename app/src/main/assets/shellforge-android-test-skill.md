@@ -1,16 +1,16 @@
 ---
 name: shellforge-android-test
-description: Test Android app UI screens and collect real-device crashes without an emulator, ADB, or Developer Options. Use Robolectric 4.18.1 + Roborazzi to render PNG screenshots on this phone, and ShellForge's zero-ADB debug bridge to read crashes from installed debug builds.
+description: Test Android app UI screens and collect real-device crashes without an emulator, ADB, or Developer Options. Use Robolectric 4.18.1 + Roborazzi to render PNG screenshots on this phone, and AKN Foundry's zero-ADB debug bridge to read crashes from installed debug builds.
 ---
 
-# ShellForge Android testing (zero ADB)
+# AKN Foundry Android testing (zero ADB)
 
-ShellForge can test Android apps entirely on this phone:
+AKN Foundry can test Android apps entirely on this phone:
 
 - **Layer 1 — Robolectric + Roborazzi:** runs `testDebugUnitTest` with native Linux aarch64
   graphics, renders Activities/Compose screens to PNG, and reports JUnit failures.
 - **Layer 2 — zero-ADB crash bridge:** a debug-only ContentProvider in the target app sends
-  crashes to ShellForge with an explicit broadcast. No INTERNET permission, no ADB, no Developer
+  crashes to AKN Foundry with an explicit broadcast. No INTERNET permission, no ADB, no Developer
   Options.
 
 With MCP tools available, use `android_test_init`, `android_test_run`,
@@ -68,7 +68,7 @@ so PRoot's `/tmp` does not fill up. Roborazzi records on every run because the s
 2. Rebuild and install a **debug** APK. The bridge is a Gradle init script linked at
    `~/.gradle/init.d/shellforge-crash-bridge.gradle`; it adds `src`/manifest entries to the
    debug variant only. Release builds are never modified.
-3. Run the app until it crashes. ShellForge writes
+3. Run the app until it crashes. AKN Foundry writes
    `~/.shellforge/crashes/<package>/latest.json` and `history.jsonl` (last 20), and posts a
    notification.
 4. Read it:

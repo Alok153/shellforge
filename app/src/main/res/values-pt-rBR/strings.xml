@@ -81,14 +81,14 @@
     <string name="project_import_desc">Copie uma pasta do seu celular ou tablet</string>
     <string name="project_name_hint">Nome do projeto</string>
     <string name="project_name_optional">Nome (opcional)</string>
-    <string name="project_import_note">A pasta é copiada para o armazenamento Linux do ShellForge, onde toda ferramenta funciona como num PC. A original fica onde está.</string>
+    <string name="project_import_note">A pasta é copiada para o armazenamento Linux do AKN Foundry, onde toda ferramenta funciona como num PC. A original fica onde está.</string>
     <string name="project_choose_folder">Escolher pasta</string>
     <string name="project_job_working">Preparando %1$s…</string>
     <string name="project_job_done">%1$s está pronto</string>
     <string name="project_job_failed">Não foi possível preparar %1$s</string>
     <string name="project_open">Abrir</string>
     <string name="project_delete_title">Excluir %1$s?</string>
-    <string name="project_delete_body">O projeto e todos os arquivos dele são excluídos do ShellForge. Para manter uma cópia, salve-o no dispositivo pelo Arquivos antes (ou envie com git).</string>
+    <string name="project_delete_body">O projeto e todos os arquivos dele são excluídos do AKN Foundry. Para manter uma cópia, salve-o no dispositivo pelo Arquivos antes (ou envie com git).</string>
     <string name="fm_upload">Enviar arquivos</string>
     <string name="fm_uploading">Enviando…</string>
     <string name="fm_saving">Salvando…</string>
@@ -145,12 +145,12 @@
     <string name="img_copied">Imagem copiada</string>
     <string name="img_open_with">Abrir com</string>
     <string name="img_save">Salvar</string>
-    <string name="share_title">Salvar no ShellForge</string>
+    <string name="share_title">Salvar no AKN Foundry</string>
     <string name="share_body">Escolha onde colocar %1$s.</string>
     <string name="share_home">Pasta pessoal (~)</string>
     <string name="share_saved">Salvo em %1$s</string>
     <string name="share_nothing">Nada para salvar: o outro app não enviou um arquivo.</string>
-    <string name="share_not_ready">Abra o ShellForge uma vez para terminar de configurar o Linux e compartilhe de novo.</string>
+    <string name="share_not_ready">Abra o AKN Foundry uma vez para terminar de configurar o Linux e compartilhe de novo.</string>
     <string name="terminal_find">Buscar no terminal</string>
     <string name="settings_terminal">Cores do terminal</string>
     <string name="terminal_find_hint">Buscar no terminal</string>
@@ -163,7 +163,7 @@
     <string name="channel_attention">Precisa da sua atenção</string>
     <string name="channel_attention_desc">Quando um agente pede permissão ou o terminal toca o alerta</string>
     <string name="channel_bubble">Balão</string>
-    <string name="channel_bubble_desc">ShellForge flutuando sobre outros apps</string>
+    <string name="channel_bubble_desc">AKN Foundry flutuando sobre outros apps</string>
     <string name="channel_running">Sessões em execução</string>
     <string name="channel_running_desc">Mantém agentes e shells rodando em segundo plano</string>
     <string name="bubble_you">Você</string>
@@ -179,15 +179,15 @@
     <string name="settings_background">Enquanto você está em outro app</string>
     <string name="settings_bubble">Flutuar como balão</string>
     <string name="settings_bubble_desc">Ao sair do app a partir de uma pasta ou sessão, ele fica flutuando sobre outros apps e abre onde você estava.</string>
-    <string name="settings_bubble_blocked">O Android ainda não permite que o ShellForge use balões.</string>
+    <string name="settings_bubble_blocked">O Android ainda não permite que o AKN Foundry use balões.</string>
     <string name="settings_bubble_allow">Permitir balões</string>
     <string name="settings_notify">Avisar quando o trabalho terminar</string>
     <string name="settings_notify_desc">Um aviso quando um agente termina ou pede permissão, ou quando um comando longo termina num shell.</string>
-    <string name="settings_notify_blocked">As notificações do ShellForge estão desativadas.</string>
+    <string name="settings_notify_blocked">As notificações do AKN Foundry estão desativadas.</string>
     <string name="settings_notify_allow">Ativar</string>
     <string name="settings_battery">Sem limites de bateria</string>
-    <string name="settings_battery_desc">Impede que o Android pause ou feche o ShellForge enquanto os agentes trabalham em segundo plano. Recomendado em Lenovo, Xiaomi, Samsung e parecidos.</string>
-    <string name="settings_battery_off">O Android ainda pode pausar o ShellForge com a tela desligada.</string>
+    <string name="settings_battery_desc">Impede que o Android pause ou feche o AKN Foundry enquanto os agentes trabalham em segundo plano. Recomendado em Lenovo, Xiaomi, Samsung e parecidos.</string>
+    <string name="settings_battery_off">O Android ainda pode pausar o AKN Foundry com a tela desligada.</string>
     <string name="settings_battery_allow">Permitir</string>
     <string name="files_delete">Excluir</string>
     <string name="files_new_file">Novo arquivo</string>
@@ -227,7 +227,7 @@
     <string name="cd_home">Pastas</string>
     <string name="cd_settings">Configurações</string>
     <string name="migrate_title">Mudar para o Debian</string>
-    <string name="migrate_body">O ShellForge agora usa o Debian, que é mais leve e rápido que o Ubuntu. A troca leva cerca de um minuto e acontece neste dispositivo.</string>
+    <string name="migrate_body">O AKN Foundry agora usa o Debian, que é mais leve e rápido que o Ubuntu. A troca leva cerca de um minuto e acontece neste dispositivo.</string>
     <string name="migrate_keeps_title">Fica</string>
     <string name="migrate_keeps">Seus projetos e arquivos, os logins dos agentes, o histórico do shell, o Node.js e as ferramentas de agentes que você instalou.</string>
     <string name="migrate_replaces_title">É substituído</string>
@@ -239,7 +239,7 @@
     <string name="migrate_working_body">Mantenha o app aberto. Seus projetos e arquivos são movidos para o novo sistema e depois o Ubuntu é removido.</string>
     <string name="shell_migrate_body">Este ambiente ainda usa o Ubuntu. O Debian é mais leve e rápido, e seus arquivos são levados junto.</string>
     <string name="shell_migrate_action">Mudar para o Debian</string>
-    <string name="update_current">ShellForge %1$s</string>
+    <string name="update_current">AKN Foundry %1$s</string>
     <string name="update_hint">Procure uma versão mais nova no GitHub. Ela é baixada aqui e instalada por cima desta; seus projetos e arquivos são mantidos.</string>
     <string name="update_check">Verificar atualizações</string>
     <string name="update_checking">Verificando atualizações…</string>
@@ -250,10 +250,10 @@
     <string name="update_downloading">Baixando… %1$d%%</string>
     <string name="update_ready">A versão %1$s foi baixada e verificada. Toque em Instalar para atualizar.</string>
     <string name="update_install">Instalar</string>
-    <string name="update_allow_install">Permita que o ShellForge instale apps na tela que abrir, volte e toque em Instalar de novo.</string>
+    <string name="update_allow_install">Permita que o AKN Foundry instale apps na tela que abrir, volte e toque em Instalar de novo.</string>
     <string name="update_whats_new">Novidades</string>
     <string name="notify_browser_title">Seu agente quer o navegador</string>
-    <string name="notify_browser_body">Toque para abrir o ShellForge e ele poder usar o navegador.</string>
+    <string name="notify_browser_body">Toque para abrir o AKN Foundry e ele poder usar o navegador.</string>
     <string name="running_idle_title">Sessões ociosas</string>
     <string name="running_idle_text">Mantidas abertas por mais alguns minutos, caso você volte.</string>
     <string name="running_active_text">Trabalhando enquanto você usa outros apps.</string>
@@ -275,7 +275,7 @@
     <string name="session_preset_custom">Personalizado</string>
     <string name="custom_command">Comando</string>
     <string name="about_title">Sobre</string>
-    <string name="about_body">O ShellForge roda um ambiente Linux de verdade dentro do app e o abre nas pastas que você escolher, para que agentes e ferramentas de shell comecem no projeto certo.</string>
+    <string name="about_body">O AKN Foundry roda um ambiente Linux de verdade dentro do app e o abre nas pastas que você escolher, para que agentes e ferramentas de shell comecem no projeto certo.</string>
     <string name="version_label">Versão</string>
     <string name="preview_title">Visualizar</string>
     <string name="preview_forward">Avançar</string>
@@ -315,4 +315,5 @@
     <string name="acp_history_delete_confirm">Excluir esta sessão?</string>
     <string name="acp_agent_unsupported_title">Não disponível como chat no Android</string>
     <string name="acp_antigravity_unsupported">O servidor de chat do Google Antigravity não roda no Android. Use o comando agy numa sessão de Shell. Você pode excluir esta sessão de chat.</string>
+    <string name="local_models_reduce_context">Reduzir contexto para %1$s</string>
 </resources>

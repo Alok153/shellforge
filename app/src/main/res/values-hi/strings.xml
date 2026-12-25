@@ -81,14 +81,14 @@
     <string name="project_import_desc">अपने फ़ोन या टैबलेट से एक फ़ोल्डर कॉपी करें</string>
     <string name="project_name_hint">प्रोजेक्ट का नाम</string>
     <string name="project_name_optional">नाम (वैकल्पिक)</string>
-    <string name="project_import_note">फ़ोल्डर ShellForge के Linux स्टोरेज में कॉपी होता है, जहाँ हर टूल PC की तरह चलता है। मूल फ़ोल्डर अपनी जगह रहता है।</string>
+    <string name="project_import_note">फ़ोल्डर AKN Foundry के Linux स्टोरेज में कॉपी होता है, जहाँ हर टूल PC की तरह चलता है। मूल फ़ोल्डर अपनी जगह रहता है।</string>
     <string name="project_choose_folder">फ़ोल्डर चुनें</string>
     <string name="project_job_working">%1$s तैयार हो रहा है…</string>
     <string name="project_job_done">%1$s तैयार है</string>
     <string name="project_job_failed">%1$s तैयार नहीं हो सका</string>
     <string name="project_open">खोलें</string>
     <string name="project_delete_title">%1$s हटाएँ?</string>
-    <string name="project_delete_body">प्रोजेक्ट और उसकी सभी फ़ाइलें ShellForge से हट जाएँगी। कॉपी रखने के लिए पहले Files से इसे डिवाइस पर सेव करें (या git से push करें)।</string>
+    <string name="project_delete_body">प्रोजेक्ट और उसकी सभी फ़ाइलें AKN Foundry से हट जाएँगी। कॉपी रखने के लिए पहले Files से इसे डिवाइस पर सेव करें (या git से push करें)।</string>
     <string name="fm_upload">फ़ाइलें अपलोड करें</string>
     <string name="fm_uploading">अपलोड हो रहा है…</string>
     <string name="fm_saving">सेव हो रहा है…</string>
@@ -145,12 +145,12 @@
     <string name="img_copied">इमेज कॉपी हुई</string>
     <string name="img_open_with">इसके साथ खोलें</string>
     <string name="img_save">सेव करें</string>
-    <string name="share_title">ShellForge में सेव करें</string>
+    <string name="share_title">AKN Foundry में सेव करें</string>
     <string name="share_body">चुनें कि %1$s कहाँ रखना है।</string>
     <string name="share_home">होम फ़ोल्डर (~)</string>
     <string name="share_saved">%1$s में सेव हुआ</string>
     <string name="share_nothing">सेव करने को कुछ नहीं: दूसरे ऐप ने कोई फ़ाइल नहीं भेजी।</string>
-    <string name="share_not_ready">Linux सेटअप पूरा करने के लिए ShellForge एक बार खोलें, फिर दोबारा शेयर करें।</string>
+    <string name="share_not_ready">Linux सेटअप पूरा करने के लिए AKN Foundry एक बार खोलें, फिर दोबारा शेयर करें।</string>
     <string name="terminal_find">टर्मिनल में खोजें</string>
     <string name="settings_terminal">टर्मिनल के रंग</string>
     <string name="terminal_find_hint">टर्मिनल में खोजें</string>
@@ -163,7 +163,7 @@
     <string name="channel_attention">आपका ध्यान चाहिए</string>
     <string name="channel_attention_desc">जब कोई एजेंट अनुमति माँगे या टर्मिनल की घंटी बजे</string>
     <string name="channel_bubble">बबल</string>
-    <string name="channel_bubble_desc">दूसरे ऐप्स के ऊपर तैरता ShellForge</string>
+    <string name="channel_bubble_desc">दूसरे ऐप्स के ऊपर तैरता AKN Foundry</string>
     <string name="channel_running">चल रहे सेशन</string>
     <string name="channel_running_desc">एजेंट और शेल को बैकग्राउंड में चलता रखता है</string>
     <string name="bubble_you">आप</string>
@@ -179,15 +179,15 @@
     <string name="settings_background">जब आप कहीं और हों</string>
     <string name="settings_bubble">बबल के रूप में तैराएँ</string>
     <string name="settings_bubble_desc">किसी फ़ोल्डर या सेशन से ऐप छोड़ने पर यह दूसरे ऐप्स के ऊपर तैरता रहता है, वहीं खुलता है जहाँ आप थे।</string>
-    <string name="settings_bubble_blocked">Android अभी ShellForge को बबल नहीं बनने दे रहा।</string>
+    <string name="settings_bubble_blocked">Android अभी AKN Foundry को बबल नहीं बनने दे रहा।</string>
     <string name="settings_bubble_allow">बबल की अनुमति दें</string>
     <string name="settings_notify">काम पूरा होने पर सूचना दें</string>
     <string name="settings_notify_desc">जब कोई एजेंट काम पूरा करे या अनुमति माँगे, या शेल में लंबा कमांड खत्म हो, तब सूचना।</string>
-    <string name="settings_notify_blocked">ShellForge के लिए सूचनाएँ बंद हैं।</string>
+    <string name="settings_notify_blocked">AKN Foundry के लिए सूचनाएँ बंद हैं।</string>
     <string name="settings_notify_allow">चालू करें</string>
     <string name="settings_battery">बैटरी सीमाओं के बिना चलाएँ</string>
-    <string name="settings_battery_desc">एजेंट बैकग्राउंड में काम करते समय Android को ShellForge रोकने या बंद करने से रोकता है। Lenovo, Xiaomi, Samsung जैसे फ़ोनों पर सुझाया जाता है।</string>
-    <string name="settings_battery_off">स्क्रीन बंद होने पर Android अब भी ShellForge को रोक सकता है।</string>
+    <string name="settings_battery_desc">एजेंट बैकग्राउंड में काम करते समय Android को AKN Foundry रोकने या बंद करने से रोकता है। Lenovo, Xiaomi, Samsung जैसे फ़ोनों पर सुझाया जाता है।</string>
+    <string name="settings_battery_off">स्क्रीन बंद होने पर Android अब भी AKN Foundry को रोक सकता है।</string>
     <string name="settings_battery_allow">अनुमति दें</string>
     <string name="files_delete">मिटाएँ</string>
     <string name="files_new_file">नई फ़ाइल</string>
@@ -227,7 +227,7 @@
     <string name="cd_home">फ़ोल्डर</string>
     <string name="cd_settings">सेटिंग्स</string>
     <string name="migrate_title">Debian पर जाएँ</string>
-    <string name="migrate_body">ShellForge अब Debian पर चलता है, जो Ubuntu से हल्का और तेज़ है। बदलने में लगभग एक मिनट लगता है और यह इसी डिवाइस पर होता है।</string>
+    <string name="migrate_body">AKN Foundry अब Debian पर चलता है, जो Ubuntu से हल्का और तेज़ है। बदलने में लगभग एक मिनट लगता है और यह इसी डिवाइस पर होता है।</string>
     <string name="migrate_keeps_title">रखा जाएगा</string>
     <string name="migrate_keeps">आपके प्रोजेक्ट और फ़ाइलें, एजेंट साइन-इन, शेल हिस्ट्री, Node.js और आपके इंस्टॉल किए एजेंट टूल।</string>
     <string name="migrate_replaces_title">बदला जाएगा</string>
@@ -239,7 +239,7 @@
     <string name="migrate_working_body">ऐप खुला रखें। आपके प्रोजेक्ट और फ़ाइलें नए सिस्टम में ले जाई जा रही हैं, फिर Ubuntu हटा दिया जाएगा।</string>
     <string name="shell_migrate_body">यह वातावरण अभी भी Ubuntu पर चल रहा है। Debian हल्का और तेज़ है, और आपकी फ़ाइलें साथ चली जाती हैं।</string>
     <string name="shell_migrate_action">Debian पर जाएँ</string>
-    <string name="update_current">ShellForge %1$s</string>
+    <string name="update_current">AKN Foundry %1$s</string>
     <string name="update_hint">GitHub पर नया वर्शन देखें। वह यहीं डाउनलोड होकर इसके ऊपर इंस्टॉल होता है; आपके प्रोजेक्ट और फ़ाइलें बनी रहती हैं।</string>
     <string name="update_check">अपडेट जाँचें</string>
     <string name="update_checking">अपडेट जाँचे जा रहे हैं…</string>
@@ -250,10 +250,10 @@
     <string name="update_downloading">डाउनलोड हो रहा है… %1$d%%</string>
     <string name="update_ready">वर्शन %1$s डाउनलोड और जाँचा जा चुका है। अपडेट के लिए इंस्टॉल पर टैप करें।</string>
     <string name="update_install">इंस्टॉल करें</string>
-    <string name="update_allow_install">खुलने वाली स्क्रीन में ShellForge को ऐप इंस्टॉल करने की अनुमति दें, वापस आएँ और फिर इंस्टॉल पर टैप करें।</string>
+    <string name="update_allow_install">खुलने वाली स्क्रीन में AKN Foundry को ऐप इंस्टॉल करने की अनुमति दें, वापस आएँ और फिर इंस्टॉल पर टैप करें।</string>
     <string name="update_whats_new">नया क्या है</string>
     <string name="notify_browser_title">आपका एजेंट ब्राउज़र चाहता है</string>
-    <string name="notify_browser_body">ShellForge खोलने के लिए टैप करें ताकि वह ब्राउज़र इस्तेमाल कर सके।</string>
+    <string name="notify_browser_body">AKN Foundry खोलने के लिए टैप करें ताकि वह ब्राउज़र इस्तेमाल कर सके।</string>
     <string name="running_idle_title">सेशन खाली हैं</string>
     <string name="running_idle_text">आपके लौटने के लिए कुछ मिनट और खुले रखे गए हैं।</string>
     <string name="running_active_text">आपके दूसरे ऐप में रहते हुए काम चल रहा है।</string>
@@ -275,7 +275,7 @@
     <string name="session_preset_custom">कस्टम</string>
     <string name="custom_command">कमांड</string>
     <string name="about_title">परिचय</string>
-    <string name="about_body">ShellForge ऐप के अंदर एक असली Linux वातावरण चलाता है और उसे आपके चुने फ़ोल्डरों में खोलता है, ताकि एजेंट और शेल टूल सही प्रोजेक्ट में शुरू हों।</string>
+    <string name="about_body">AKN Foundry ऐप के अंदर एक असली Linux वातावरण चलाता है और उसे आपके चुने फ़ोल्डरों में खोलता है, ताकि एजेंट और शेल टूल सही प्रोजेक्ट में शुरू हों।</string>
     <string name="version_label">संस्करण</string>
     <string name="preview_title">प्रीव्यू</string>
     <string name="preview_forward">आगे</string>
@@ -315,4 +315,5 @@
     <string name="acp_history_delete_confirm">यह सेशन हटाएँ?</string>
     <string name="acp_agent_unsupported_title">Android पर चैट के रूप में उपलब्ध नहीं</string>
     <string name="acp_antigravity_unsupported">Google Antigravity का चैट सर्वर Android पर नहीं चल सकता। इसके बजाय Shell सेशन में agy कमांड इस्तेमाल करें। आप यह चैट सेशन हटा सकते हैं।</string>
+    <string name="local_models_reduce_context">कॉन्टेक्स्ट घटाकर %1$s करें</string>
 </resources>

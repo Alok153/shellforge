@@ -22,6 +22,7 @@ object OpenClProgramCache {
         KERNEL_CACHE_ENV,
         "GGML_OPENCL_CACHE_DIR",
         "CL_CACHE_DIR",
+        "XDG_CACHE_HOME",
     )
 
     fun cacheDir(context: Context): File =

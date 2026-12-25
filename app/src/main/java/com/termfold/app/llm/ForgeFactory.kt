@@ -460,12 +460,6 @@ fun scanForgeFactoryModels(
             } else {
                 "ext-" + LocalModelStore.sanitize(relative).take(48)
             }
-        val name = when {
-            matchedCard != null && matchedVariant != null ->
-                "${matchedCard.name} · ${matchedVariant.label}"
-            record?.variant?.isNotBlank() == true -> "$baseName · ${record!!.variant}"
-            else -> baseName
-        }
         val quant = when {
             matchedVariant != null -> ForgeFactory.quantForVariant(matchedVariant)
             record?.quant?.isNotBlank() == true -> record!!.quant!!
@@ -479,6 +473,17 @@ fun scanForgeFactoryModels(
             ?: ForgeModelMatcher.inferFamily(file.name)
             ?: ForgeModelMatcher.inferFamily(relative)
             ?: ""
+        val name = when {
+            matchedCard != null && matchedVariant != null ->
+                ModelFamilyGrouping.composeModelTitle(
+                    matchedCard.name,
+                    matchedCard.family,
+                    matchedVariant.label,
+                )
+            record?.variant?.isNotBlank() == true ->
+                ModelFamilyGrouping.composeModelTitle(baseName, family, record!!.variant)
+            else -> ModelFamilyGrouping.dedupeTitle(baseName, family)
+        }
         val variantLabel = matchedVariant?.label
             ?: record?.variant?.takeIf { it.isNotBlank() }
             ?: ""

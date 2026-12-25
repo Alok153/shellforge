@@ -311,7 +311,7 @@ object HuggingFaceCatalog {
         val hash = shortHash(detail.id)
         return LocalModelCatalogEntry(
             id = "hf-litert-$hash",
-            name = prettyRepoName(repoName),
+            name = ModelFamilyGrouping.dedupeTitle(prettyRepoName(repoName)),
             family = "Hugging Face · LiteRT-LM",
             engine = EngineKind.LITERT_LM,
             summary = "Live Hugging Face LiteRT-LM package from ${detail.id.substringBefore('/')} (.litertlm only).",
@@ -357,7 +357,7 @@ object HuggingFaceCatalog {
         val hash = shortHash(detail.id)
         return LocalModelCatalogEntry(
             id = "hf-mnn-$hash",
-            name = prettyRepoName(repoName),
+            name = ModelFamilyGrouping.dedupeTitle(prettyRepoName(repoName)),
             family = "Hugging Face · MNN",
             engine = EngineKind.MNN,
             summary = "Live Hugging Face MNN-LLM folder from ${detail.id.substringBefore('/')} (llm_config.json + weights).",
@@ -464,7 +464,7 @@ object HuggingFaceCatalog {
         val hash = shortHash(detail.id)
         return LocalModelCatalogEntry(
             id = "hf-gguf-$hash",
-            name = summaryName.ifBlank { repoName }.take(72),
+            name = ModelFamilyGrouping.dedupeTitle(summaryName.ifBlank { repoName }.take(72), family),
             family = family,
             engine = EngineKind.LLAMA_CPP,
             summary = "Live Hugging Face GGUF from ${detail.id.substringBefore('/')} · " +

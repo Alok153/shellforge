@@ -56,7 +56,7 @@ class LiteRtLmBackend(
     private var decodeTokensPerSec: Double = 0.0
 
     @Volatile
-    private var backendLabel: String = "CPU (SIMD)"
+    private var backendLabel: String = LiteRtFallback.CPU_LABEL
 
     @Volatile
     private var backendNote: String? = null
@@ -68,37 +68,52 @@ class LiteRtLmBackend(
                 throw IllegalStateException("LiteRT-LM model file not found: ${config.modelPath}")
             }
             val spec = LiteRtConfigBuilder.build(config)
-            val backend: Backend = when (spec.backend) {
-                BackendPreference.GPU -> Backend.GPU()
-                BackendPreference.NPU -> {
-                    val dir = nativeLibraryDir?.takeIf { it.isNotBlank() }
-                        ?: throw IllegalStateException(
-                            "LiteRT-LM NPU backend needs the app native library directory",
-                        )
-                    Backend.NPU(dir)
-                }
-                else -> Backend.CPU(spec.threads)
-            }
-            // Vision runs on CPU so image attachments still work when the LLM backend is GPU/NPU.
-            val visionBackend: Backend? = if (spec.supportsImages) {
-                Backend.CPU(spec.threads.coerceAtMost(4))
-            } else {
-                null
-            }
-            val engineConfig = EngineConfig(
-                spec.modelPath,
-                backend,
-                visionBackend,
-                null,
-                spec.maxNumTokens,
-                if (spec.supportsImages) 4 else null,
-                spec.cacheDir,
+            val attempts = LiteRtFallback.attempts(
+                requested = config.backend,
+                effective = spec.backend,
+                supportsImages = spec.supportsImages,
             )
-            val created = Engine(engineConfig)
-            try {
-                created.initialize()
+            val (created, winner) = try {
+                LiteRtFallback.runAttempts(attempts) { attempt ->
+                    val backend: Backend = when (attempt.backend) {
+                        BackendPreference.GPU -> Backend.GPU()
+                        BackendPreference.NPU -> {
+                            val dir = nativeLibraryDir?.takeIf { it.isNotBlank() }
+                                ?: throw IllegalStateException(
+                                    "LiteRT-LM NPU backend needs the app native library directory",
+                                )
+                            Backend.NPU(dir)
+                        }
+                        else -> Backend.CPU(spec.threads)
+                    }
+                    // Vision runs on CPU so screenshot vision works even when the main backend is
+                    // GPU/NPU; the CPU fallback retries text-only if the vision CPU backend fails.
+                    val visionBackend: Backend? = if (attempt.includeVision) {
+                        Backend.CPU(spec.threads.coerceAtMost(4))
+                    } else {
+                        null
+                    }
+                    val engineConfig = EngineConfig(
+                        spec.modelPath,
+                        backend,
+                        visionBackend,
+                        // Audio is deliberately disabled: the app is text/vision only.
+                        null,
+                        spec.maxNumTokens,
+                        if (attempt.includeVision) 4 else null,
+                        spec.cacheDir,
+                    )
+                    val engine = Engine(engineConfig)
+                    try {
+                        engine.initialize()
+                    } catch (t: Throwable) {
+                        // Always close a failed GPU/vision engine before retrying a fresh config.
+                        runCatching { engine.close() }
+                        throw t
+                    }
+                    engine
+                }
             } catch (t: Throwable) {
-                runCatching { created.close() }
                 throw IllegalStateException(
                     LocalLlmErrors.fromThrowable(t, "LiteRT-LM failed to initialize the model.").message,
                     t,
@@ -107,24 +122,12 @@ class LiteRtLmBackend(
             synchronized(lock) {
                 engineHandle = created
                 loaded = config
-                loadedBackend = spec.backend
+                loadedBackend = winner.backend
                 tokensPerSec = 0.0
                 prefillTokensPerSec = 0.0
                 decodeTokensPerSec = 0.0
-                backendLabel = when (spec.backend) {
-                    BackendPreference.GPU -> "LiteRT GPU"
-                    BackendPreference.NPU -> "LiteRT NPU"
-                    else -> "CPU (SIMD)"
-                }
-                backendNote = when (spec.backend) {
-                    BackendPreference.GPU -> "LiteRT-LM GPU accelerator active"
-                    BackendPreference.NPU -> "LiteRT-LM NPU / accelerator active"
-                    else -> if (config.backend == BackendPreference.AUTO) {
-                        "Auto resolved to LiteRT-LM CPU"
-                    } else {
-                        null
-                    }
-                }
+                backendLabel = winner.label
+                backendNote = winner.note
             }
         }
     }
@@ -148,7 +151,7 @@ class LiteRtLmBackend(
             tokensPerSec = 0.0
             prefillTokensPerSec = 0.0
             decodeTokensPerSec = 0.0
-            backendLabel = "CPU (SIMD)"
+            backendLabel = LiteRtFallback.CPU_LABEL
             backendNote = null
         }
     }
@@ -311,3 +314,95 @@ class LiteRtLmBackend(
         )
     }
 }
+
+/**
+ * Ordered backend attempts for LiteRT-LM. Auto prefers GPU and retries a fresh CPU config when
+ * GPU initialization fails; explicit CPU always forces every sub-backend to CPU/disabled. If
+ * the CPU vision backend fails, a final text-only (no vision/audio) CPU attempt is made.
+ */
+internal data class LiteRtAttempt(
+    val backend: BackendPreference,
+    val includeVision: Boolean,
+    val label: String,
+    val note: String?,
+)
+
+internal object LiteRtFallback {
+    const val CPU_LABEL = "LiteRT-LM · CPU"
+    const val GPU_LABEL = "LiteRT-LM · GPU"
+    const val NPU_LABEL = "LiteRT-LM · NPU"
+    const val TEXT_ONLY_NOTE = "CPU (text-only fallback)"
+    const val AUTO_FALLBACK_NOTE = "Auto GPU unavailable — CPU fallback"
+    const val GPU_NOTE = "LiteRT-LM GPU accelerator active"
+    const val NPU_NOTE = "LiteRT-LM NPU / accelerator active"
+
+    fun attempts(
+        requested: BackendPreference,
+        @Suppress("UNUSED_PARAMETER") effective: BackendPreference,
+        supportsImages: Boolean,
+    ): List<LiteRtAttempt> {
+        val cpuAttempts = if (supportsImages) {
+            listOf(
+                LiteRtAttempt(BackendPreference.CPU, includeVision = true, label = CPU_LABEL, note = null),
+                LiteRtAttempt(BackendPreference.CPU, includeVision = false, label = CPU_LABEL, note = TEXT_ONLY_NOTE),
+            )
+        } else {
+            listOf(LiteRtAttempt(BackendPreference.CPU, includeVision = false, label = CPU_LABEL, note = null))
+        }
+        return when (requested) {
+            BackendPreference.AUTO -> {
+                val gpu = LiteRtAttempt(
+                    BackendPreference.GPU,
+                    includeVision = supportsImages,
+                    label = GPU_LABEL,
+                    note = GPU_NOTE,
+                )
+                val cpuFallbacks = cpuAttempts.map { attempt ->
+                    attempt.copy(
+                        note = if (!attempt.includeVision && supportsImages) {
+                            TEXT_ONLY_NOTE
+                        } else {
+                            AUTO_FALLBACK_NOTE
+                        },
+                    )
+                }
+                listOf(gpu) + cpuFallbacks
+            }
+            BackendPreference.GPU, BackendPreference.HYBRID -> listOf(
+                LiteRtAttempt(
+                    BackendPreference.GPU,
+                    includeVision = supportsImages,
+                    label = GPU_LABEL,
+                    note = GPU_NOTE,
+                ),
+            )
+            BackendPreference.CPU -> cpuAttempts
+            BackendPreference.NPU -> listOf(
+                LiteRtAttempt(
+                    BackendPreference.NPU,
+                    includeVision = supportsImages,
+                    label = NPU_LABEL,
+                    note = NPU_NOTE,
+                ),
+            )
+        }
+    }
+
+    /** Runs attempts in order until one initializes, rethrowing the last failure. */
+    fun <T> runAttempts(
+        attempts: List<LiteRtAttempt>,
+        create: (LiteRtAttempt) -> T,
+    ): Pair<T, LiteRtAttempt> {
+        require(attempts.isNotEmpty()) { "LiteRT-LM has no backend attempt" }
+        var lastError: Throwable? = null
+        for (attempt in attempts) {
+            try {
+                return create(attempt) to attempt
+            } catch (t: Throwable) {
+                lastError = t
+            }
+        }
+        throw lastError ?: IllegalStateException("LiteRT-LM could not initialize the model.")
+    }
+}
+

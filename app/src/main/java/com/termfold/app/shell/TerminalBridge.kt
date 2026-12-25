@@ -352,7 +352,7 @@ class TerminalBridge(
     private fun copyToClipboard(text: String) {
         runCatching {
             val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-            clipboard.setPrimaryClip(ClipData.newPlainText("ShellForge", text))
+            clipboard.setPrimaryClip(ClipData.newPlainText("AKN Foundry", text))
         }
     }
 

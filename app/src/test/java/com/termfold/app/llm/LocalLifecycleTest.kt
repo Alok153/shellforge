@@ -550,7 +550,9 @@ class LocalLifecycleTest {
         assertTrue(screen.contains("loadingMessage = loading"))
         assertTrue(screen.contains("loadingBaselineStatus = status"))
         assertTrue(screen.contains("snapshotFreshForLoad"))
+        assertTrue(screen.contains("incoming.phase == \"error\""))
         assertTrue(screen.contains("message = staleLoadingNotice(incoming.phase, incoming.isLoaded, message, loadingMessage)"))
+        assertTrue(screen.contains("loadingMessage = null"))
         assertTrue(screen.contains("R.string.local_models_load_started"))
     }
 }

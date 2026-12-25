@@ -10,9 +10,9 @@
 //   shellforge-adb tap 540 1200
 //   shellforge-adb mcp            (an MCP server on stdio, for agents)
 //
-// Pair and connect from ShellForge's Settings → Device testing → ADB Test Device screen. This
+// Pair and connect from AKN Foundry's Settings → Device testing → ADB Test Device screen. This
 // command uses the same Debian android-tools-adb and the same persistent ~/.android key.
-// Installed by ShellForge; changes here are overwritten.
+// Installed by AKN Foundry; changes here are overwritten.
 'use strict';
 
 const fs = require('fs');
@@ -123,7 +123,7 @@ function serial(args) {
   if (ready) return ready.serial;
   const other = devices()[0];
   if (other) throw new Error('The device ' + other.serial + ' is ' + other.state + ', not ready. Unlock it and accept the ADB prompt.');
-  throw new Error('No ADB device is connected. Pair and connect from ShellForge Settings → Device testing → ADB Test Device, then try again.');
+  throw new Error('No ADB device is connected. Pair and connect from AKN Foundry Settings → Device testing → ADB Test Device, then try again.');
 }
 
 function withDevice(args, command) {
@@ -167,7 +167,7 @@ function statusTool(args) {
   const version = adb(['version'], 30000).out.split('\n')[0];
   const list = devices();
   if (!list.length) {
-    return version + '\nNo device connected. Pair and connect in ShellForge: Settings → Device testing → ADB Test Device.';
+    return version + '\nNo device connected. Pair and connect in AKN Foundry: Settings → Device testing → ADB Test Device.';
   }
   const lines = [version, ''];
   list.forEach((device) => {
@@ -482,7 +482,7 @@ const TOOLS = [
   {
     name: 'adb_status',
     run: statusTool,
-    description: 'Show the connected Android devices, model and Android version. Pair and connect first in ShellForge Settings → Device testing → ADB Test Device.',
+    description: 'Show the connected Android devices, model and Android version. Pair and connect first in AKN Foundry Settings → Device testing → ADB Test Device.',
     props: {},
   },
   {
@@ -650,7 +650,7 @@ const HELP = `shellforge-adb: inspect and drive an Android test device.
   app-data <package> [command]  run a command as a debug app (run-as)
   mcp                           run as an MCP server on stdio
 
-Pair and connect first in ShellForge: Settings → Device testing → ADB Test Device.`;
+Pair and connect first in AKN Foundry: Settings → Device testing → ADB Test Device.`;
 
 function cli(argv) {
   const [cmd, ...rest] = argv;
