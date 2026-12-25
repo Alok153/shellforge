@@ -138,16 +138,10 @@
                 android:resource="@xml/file_paths" />
         </provider>
 
-        <!-- Dedicated FileProvider authority for downloaded update APKs handed to the installer. -->
-        <provider
-            android:name="androidx.core.content.FileProvider"
-            android:authorities="${applicationId}.fileprovider"
-            android:exported="false"
-            android:grantUriPermissions="true">
-            <meta-data
-                android:name="android.support.FILE_PROVIDER_PATHS"
-                android:resource="@xml/file_paths" />
-        </provider>
+        <!-- Explicit, non-exported PackageInstaller session callback for in-app updates. -->
+        <receiver
+            android:name=".update.UpdateInstallReceiver"
+            android:exported="false" />
 
         <service
             android:name=".notify.KeepAliveService"

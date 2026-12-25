@@ -34,7 +34,9 @@ class LocalEngineManager(private val context: Context) {
     fun preflightFor(config: LoadConfig): PreflightResult {
         val modelFile = File(config.modelPath)
         val bytes = config.modelBytes.takeIf { it > 0 } ?: modelFile.length()
-        val storagePath = modelFile.parentFile?.takeIf { it.canWrite() } ?: context.filesDir
+        val storagePath = modelFile.parentFile
+            ?.takeIf { it.canWrite() || PreflightGuard.isForgeFactoryPath(it) }
+            ?: context.filesDir
         val result = PreflightGuard.preflight(
             context = context,
             modelBytes = bytes,

@@ -346,6 +346,8 @@
     <string name="update_allow_install">Allow ShellForge to install apps in the screen that opens, go back, then tap Install again.</string>
     <string name="update_install_failed">Could not open the installer: %1$s. Allow ShellForge to install apps in Android Settings, then tap Install again.</string>
     <string name="update_install_failed_generic">Could not open the installer. Allow ShellForge to install apps in Android Settings, then tap Install again.</string>
+    <string name="update_install_status_failed">Install failed: %1$s</string>
+    <string name="update_apk_corrupt">Downloaded APK is corrupted or incompatible — tap Check for updates to re-download</string>
     <string name="update_whats_new">What\'s new</string>
     <string name="notify_browser_title">Your agent wants the browser</string>
     <string name="notify_browser_body">Tap to open ShellForge so it can use the browser.</string>
@@ -943,7 +945,7 @@
 
     <string name="local_models_storage_title">Shared AKN ForgeFactory storage</string>
     <string name="local_models_storage_body">Allow All Files Access so ShellForge can download directly to /storage/emulated/0/AKN ForgeFactory and auto-discover models already there without copying them into app storage.</string>
-    <string name="local_models_storage_grant">Grant storage access</string>
+    <string name="local_models_storage_grant">Grant All Files Access for AKN ForgeFactory</string>
     <string name="local_models_storage_granted">AKN ForgeFactory access enabled.</string>
     <string name="local_models_storage_scanned">Scanned AKN ForgeFactory: %1$d model file(s) found.</string>
     <string name="local_models_storage_scanning">Scanning AKN ForgeFactory…</string>

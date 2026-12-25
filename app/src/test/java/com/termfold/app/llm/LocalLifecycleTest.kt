@@ -517,4 +517,40 @@ class LocalLifecycleTest {
         assertTrue(strings.contains("Model unloaded · RAM freed"))
         assertTrue(strings.contains("Unloading..."))
     }
+
+    @Test
+    fun `stale loading banner clears on loaded stopped and error while manual notices stay`() {
+        fun source(relative: String): String = listOf(
+            File(relative),
+            File("app/$relative"),
+        ).first { it.isFile }.readText()
+
+        val loading = "Loading Qwen3.5 4B GGUF + mmproj · Q4_K_M…"
+        assertNull("loaded status clears the loading banner", staleLoadingNotice("loaded", true, loading, loading))
+        assertNull("isLoaded clears the loading banner", staleLoadingNotice("loaded", false, loading, loading))
+        assertNull("stopped clears the loading banner", staleLoadingNotice("stopped", false, loading, loading))
+        assertNull("error clears the loading banner", staleLoadingNotice("error", false, loading, loading))
+        assertEquals("still loading keeps the banner", loading, staleLoadingNotice("loading", false, loading, loading))
+
+        val unloaded = "Model unloaded · RAM freed"
+        assertEquals(
+            "manual unload confirmation is preserved",
+            unloaded,
+            staleLoadingNotice("stopped", false, unloaded, loading),
+        )
+        assertEquals(
+            "non-loading notices survive terminal statuses",
+            "Downloaded model",
+            staleLoadingNotice("loaded", true, "Downloaded model", loading),
+        )
+
+        val screen = source("src/main/java/com/termfold/app/ui/screens/LocalModelsScreen.kt")
+        assertTrue(screen.contains("var loadingMessage by remember"))
+        assertTrue(screen.contains("var loadingBaselineStatus by remember"))
+        assertTrue(screen.contains("loadingMessage = loading"))
+        assertTrue(screen.contains("loadingBaselineStatus = status"))
+        assertTrue(screen.contains("snapshotFreshForLoad"))
+        assertTrue(screen.contains("message = staleLoadingNotice(incoming.phase, incoming.isLoaded, message, loadingMessage)"))
+        assertTrue(screen.contains("R.string.local_models_load_started"))
+    }
 }

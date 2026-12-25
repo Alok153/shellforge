@@ -100,6 +100,7 @@ import com.termfold.app.llm.asManualUnloadStopped
 import com.termfold.app.llm.errorReport
 import com.termfold.app.llm.serverErrorReport
 import com.termfold.app.llm.resolvedBackendReason
+import com.termfold.app.llm.staleLoadingNotice
 import com.termfold.app.ui.theme.Mono
 import com.termfold.app.ui.theme.Palette
 import com.termfold.app.ui.theme.TermFoldIcons
@@ -383,6 +384,8 @@ fun LocalModelsScreen(
     var totalRamBytes by remember { mutableStateOf(0L) }
     var filter by rememberSaveable { mutableStateOf("all") }
     var message by remember { mutableStateOf<String?>(null) }
+    var loadingMessage by remember { mutableStateOf<String?>(null) }
+    var loadingBaselineStatus by remember { mutableStateOf<EngineStatus?>(null) }
     var errorText by remember { mutableStateOf<LocalLlmError?>(null) }
     val downloadProgress = remember { mutableStateMapOf<String, Float>() }
     val downloadErrors = remember { mutableStateMapOf<String, LocalLlmError>() }
@@ -454,6 +457,18 @@ fun LocalModelsScreen(
             serverError = null
             serverMessage = null
             runCatching { com.termfold.app.llm.LocalLlmMonitor.cancelRecovery(app) }
+        }
+        // The pre-load snapshot must not clear the optimistic Loading banner before the service
+        // has acknowledged the request (for example a stopped/loaded snapshot read while the
+        // ACTION_LOAD intent is still queued).
+        val snapshotFreshForLoad = loadingBaselineStatus == null || incoming != loadingBaselineStatus
+        val terminalPhase = !ignoreStatus && snapshotFreshForLoad &&
+            (incoming.isLoaded || incoming.phase == "loaded" ||
+                incoming.phase == "stopped" || incoming.phase == "error")
+        if (terminalPhase) {
+            message = staleLoadingNotice(incoming.phase, incoming.isLoaded, message, loadingMessage)
+            loadingMessage = null
+            loadingBaselineStatus = null
         }
     }
 
@@ -665,13 +680,19 @@ fun LocalModelsScreen(
         optimisticUnload = false
         runCatching { com.termfold.app.llm.LocalLlmMonitor.cancelRecovery(app) }
         val modelLabel = config.modelName.ifBlank { config.modelId }
-        message = context.getString(R.string.local_models_load_started, modelLabel)
+        val loading = context.getString(R.string.local_models_load_started, modelLabel)
+        loadingBaselineStatus = status
+        loadingMessage = loading
+        message = loading
         scope.launch {
             LocalLlmClient.loadModel(app, config)
                 .onSuccess {
                     runCatching { applySnapshot(readSnapshot(context)) }
                 }
                 .onFailure {
+                    if (message == loadingMessage) message = null
+                    loadingMessage = null
+                    loadingBaselineStatus = null
                     errorText = LocalLlmErrors.fromThrowable(
                         it,
                         context.getString(R.string.local_models_load_summary, modelLabel),
@@ -689,6 +710,8 @@ fun LocalModelsScreen(
         unloading = true
         optimisticUnload = true
         errorText = null
+        loadingMessage = null
+        loadingBaselineStatus = null
         message = context.getString(R.string.local_models_unloaded_ram_freed)
         // Flip the whole screen immediately: ACTIVE MODEL -> Stopped, Use Local Model OFF,
         // No model loaded, model cards Unload -> Load; /health polling cannot undo this.

@@ -1,19 +1,21 @@
 package com.termfold.app.update
 
+import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageInstaller
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
 import android.util.Log
-import androidx.core.content.FileProvider
 import com.termfold.app.BuildConfig
 import com.termfold.app.R
 import com.termfold.app.core.EnvVault
 import com.termfold.app.llm.LocalLlmErrors
 import com.termfold.app.shell.ShellPaths
 import java.io.File
+import java.io.FileInputStream
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
@@ -51,6 +53,7 @@ object UpdateManager {
     internal const val NOT_FOUND_MESSAGE =
         "No release found at github.com/Alok153/shellforge (publish a GitHub release, or add GITHUB_TOKEN in API Keys if the repo is private)."
     private const val PREFS = "updates"
+    private const val INSTALL_ERROR_KEY = "install_error"
 
     /** The release certificate for com.akn.shellforge, as a SHA-256 hex digest (lowercase). */
     private const val EXPECTED_CERT_SHA256 =
@@ -99,8 +102,12 @@ object UpdateManager {
             val needsPermission: Boolean = false,
             /** Actionable install-launch failure shown in Updates instead of crashing the app. */
             val installError: String? = null,
+            /** The downloaded file failed pre-install validation and was deleted. */
+            val needsRedownload: Boolean = false,
         ) : State
         data class Failed(val message: String) : State
+        /** PackageInstaller callback failure surfaced in Settings / Updates. */
+        data class InstallFailed(val message: String) : State
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -121,26 +128,39 @@ object UpdateManager {
         if (restored) return
         restored = true
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        val version = prefs.getString("latest_version", null) ?: return
+        val installError = prefs.getString(INSTALL_ERROR_KEY, null)?.takeIf { it.isNotBlank() }
+        val version = prefs.getString("latest_version", null)
+        if (version == null) {
+            // A PackageInstaller failure was reported while the process was gone/recreated.
+            if (installError != null && _state.value == State.Idle) {
+                _state.value = State.InstallFailed(installError)
+            }
+            return
+        }
         if (shouldDiscardUpdate(version, null)) {
             clearPendingUpdate(context)
+            clearPersistedInstallError(context)
             _hasUpdate.value = false
             if (_state.value == State.Idle) _state.value = State.UpToDate
             return
         }
         _hasUpdate.value = true
         if (_state.value == State.Idle) {
-            _state.value = State.Available(
-                Release(
-                    version = version,
-                    name = prefs.getString("latest_name", "ShellForge $version").orEmpty(),
-                    notes = prefs.getString("latest_notes", "").orEmpty(),
-                    url = prefs.getString("latest_url", "").orEmpty(),
-                    sha256 = prefs.getString("latest_sha", null),
-                    size = prefs.getLong("latest_size", 0L),
-                    assetId = prefs.getLong("latest_asset_id", 0L),
+            _state.value = if (installError != null) {
+                State.InstallFailed(installError)
+            } else {
+                State.Available(
+                    Release(
+                        version = version,
+                        name = prefs.getString("latest_name", "ShellForge $version").orEmpty(),
+                        notes = prefs.getString("latest_notes", "").orEmpty(),
+                        url = prefs.getString("latest_url", "").orEmpty(),
+                        sha256 = prefs.getString("latest_sha", null),
+                        size = prefs.getLong("latest_size", 0L),
+                        assetId = prefs.getLong("latest_asset_id", 0L),
+                    )
                 )
-            )
+            }
         }
     }
 
@@ -164,7 +184,10 @@ object UpdateManager {
         restore(app)
         val now = _state.value
         if (now is State.Checking || now is State.Downloading) return
-        if (!quiet) _state.value = State.Checking
+        if (!quiet) {
+            clearPersistedInstallError(app)
+            _state.value = State.Checking
+        }
         scope.launch {
             try {
                 val token = githubToken(app)
@@ -172,6 +195,7 @@ object UpdateManager {
                 val prefs = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
                 prefs.edit().putLong("checked_at", System.currentTimeMillis()).apply()
                 if (isNewer(release.version, BuildConfig.VERSION_NAME)) {
+                    clearPersistedInstallError(app)
                     prefs.edit()
                         .putString("latest_version", release.version)
                         .putString("latest_name", release.name)
@@ -192,6 +216,7 @@ object UpdateManager {
                     }
                 } else {
                     clearPendingUpdate(app)
+                    clearPersistedInstallError(app)
                     cleanUp(app)
                     _hasUpdate.value = false
                     _state.value = State.UpToDate
@@ -212,6 +237,7 @@ object UpdateManager {
             discardStaleUpdate(app)
             return
         }
+        clearPersistedInstallError(app)
         scope.launch {
             try {
                 if (shouldDiscardUpdate(release.version, null)) {
@@ -267,19 +293,81 @@ object UpdateManager {
             .setClassName(target.packageName, target.receiverClass)
     }
 
-    /** The dedicated FileProvider authority for downloaded update APKs. */
-    internal fun fileProviderAuthority(packageName: String = BuildConfig.APPLICATION_ID): String =
-        "$packageName.fileprovider"
-
     /** Android 8+ requires the per-app "install unknown apps" grant before launching an APK. */
     internal fun installPermissionRequired(sdkInt: Int, canRequestPackageInstalls: Boolean): Boolean =
         sdkInt >= Build.VERSION_CODES.O && !canRequestPackageInstalls
 
-    /** `ACTION_VIEW` flags for the update APK URI: read grant + new task. */
-    internal fun installViewFlags(): Int =
-        Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK
+    internal data class ApkValidation(
+        val valid: Boolean,
+        val reason: String = "",
+    )
 
-    /** Hands the downloaded APK to Android's installer, which asks the user to confirm. */
+    /** Pure file checks used before creating a PackageInstaller session. */
+    internal fun validateApkFile(
+        file: File,
+        expectedSize: Long = 0L,
+        expectedSha256: String? = null,
+    ): ApkValidation {
+        if (!file.isFile) return ApkValidation(false, "missing")
+        val length = file.length()
+        if (length <= 0L) return ApkValidation(false, "empty")
+        if (expectedSize > 0L && length != expectedSize) return ApkValidation(false, "size")
+        val magic = ByteArray(4)
+        val read = runCatching { file.inputStream().use { it.read(magic) } }.getOrDefault(-1)
+        val zipMagic = read == 4 &&
+            magic[0] == 0x50.toByte() && magic[1] == 0x4B.toByte() &&
+            magic[2] == 0x03.toByte() && magic[3] == 0x04.toByte()
+        if (!zipMagic) return ApkValidation(false, "zip")
+        if (!expectedSha256.isNullOrBlank()) {
+            val expected = expectedSha256.trim().lowercase()
+            val actual = runCatching { sha256(file) }.getOrNull()
+            if (actual != expected) return ApkValidation(false, "sha256")
+        }
+        return ApkValidation(true)
+    }
+
+    internal fun validateArchiveIdentity(
+        packageName: String?,
+        versionCode: Long,
+        expectedPackageName: String,
+        installedVersionCode: Long,
+    ): ApkValidation {
+        if (packageName != expectedPackageName) return ApkValidation(false, "package")
+        if (versionCode <= installedVersionCode) return ApkValidation(false, "version")
+        return ApkValidation(true)
+    }
+
+    /** Validates the downloaded update APK before handing it to PackageInstaller. */
+    @Suppress("DEPRECATION")
+    internal fun validateDownloadedApk(context: Context, file: File, release: Release): ApkValidation {
+        val basic = validateApkFile(file, release.size, release.sha256)
+        if (!basic.valid) return basic
+        val info = context.packageManager.getPackageArchiveInfo(file.absolutePath, 0)
+            ?: return ApkValidation(false, "archive")
+        val versionCode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            info.longVersionCode
+        } else {
+            info.versionCode.toLong()
+        }
+        return validateArchiveIdentity(
+            packageName = info.packageName,
+            versionCode = versionCode,
+            expectedPackageName = context.packageName,
+            installedVersionCode = BuildConfig.VERSION_CODE.toLong(),
+        )
+    }
+
+    private fun abandonOpenSessions(installer: PackageInstaller, packageName: String) {
+        runCatching {
+            installer.mySessions.forEach { info ->
+                if (info.appPackageName == packageName) {
+                    runCatching { installer.abandonSession(info.sessionId) }
+                }
+            }
+        }
+    }
+
+    /** Installs the validated update in-app through a PackageInstaller session. */
     fun install(context: Context) {
         val ready = _state.value as? State.Ready ?: return
         val app = context.applicationContext
@@ -287,6 +375,7 @@ object UpdateManager {
             discardStaleUpdate(app, ready.file)
             return
         }
+        clearPersistedInstallError(app)
         val needsPermission = try {
             installPermissionRequired(
                 Build.VERSION.SDK_INT,
@@ -315,19 +404,120 @@ object UpdateManager {
             }
             return
         }
-        try {
-            val uri = FileProvider.getUriForFile(app, fileProviderAuthority(context.packageName), ready.file)
-            val intent = Intent(Intent.ACTION_VIEW)
-                .setDataAndType(uri, "application/vnd.android.package-archive")
-                .addFlags(installViewFlags())
-            app.startActivity(intent)
-            _state.value = ready.copy(needsPermission = false, installError = null)
+        val validation = try {
+            validateDownloadedApk(app, ready.file, ready.release)
         } catch (t: Throwable) {
-            Log.w(TAG, "APK installer launch failed", t)
+            Log.w(TAG, "APK validation failed", t)
+            ApkValidation(false, "validation")
+        }
+        if (!validation.valid) {
+            runCatching { ready.file.delete() }
+            cleanUp(app)
+            _state.value = ready.copy(
+                needsPermission = false,
+                installError = app.getString(R.string.update_apk_corrupt),
+                needsRedownload = true,
+            )
+            return
+        }
+        try {
+            val installer = app.packageManager.packageInstaller
+            abandonOpenSessions(installer, app.packageName)
+            val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL).apply {
+                setAppPackageName(app.packageName)
+                setSize(ready.file.length())
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    runCatching {
+                        setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED)
+                    }
+                }
+            }
+            val sessionId = installer.createSession(params)
+            try {
+                installer.openSession(sessionId).use { session ->
+                    FileInputStream(ready.file).use { input ->
+                        session.openWrite("base.apk", 0L, ready.file.length()).use { out ->
+                            input.copyTo(out, 1 shl 16)
+                            out.flush()
+                            session.fsync(out)
+                        }
+                    }
+                    val callbackIntent = explicitCallbackIntent(
+                        app.packageName,
+                        UpdateInstallReceiver::class.java.name,
+                    )
+                    val pendingIntent = PendingIntent.getBroadcast(
+                        app,
+                        sessionId,
+                        callbackIntent,
+                        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE,
+                    )
+                    session.commit(pendingIntent.intentSender)
+                }
+            } catch (t: Throwable) {
+                runCatching { installer.abandonSession(sessionId) }
+                throw t
+            }
+            _state.value = ready.copy(
+                needsPermission = false,
+                installError = null,
+                needsRedownload = false,
+            )
+        } catch (t: Throwable) {
+            Log.w(TAG, "APK installer session failed", t)
             _state.value = ready.copy(
                 needsPermission = false,
                 installError = installFailureMessage(app, t),
             )
+        }
+    }
+
+    /** Result callback from [UpdateInstallReceiver] (also used for launch failures). */
+    internal fun onInstallStatus(context: Context, status: Int, statusMessage: String?) {
+        val app = context.applicationContext
+        when {
+            status == PackageInstaller.STATUS_SUCCESS -> {
+                clearPersistedInstallError(app)
+                val current = _state.value
+                if (current is State.Ready) {
+                    _state.value = current.copy(
+                        needsPermission = false,
+                        installError = null,
+                        needsRedownload = false,
+                    )
+                }
+            }
+            status < 0 -> Unit // STATUS_PENDING_USER_ACTION handled by the receiver.
+            else -> {
+                val detail = LocalLlmErrors.sanitizeText(statusMessage.orEmpty()).trim().take(240)
+                    .ifBlank { app.getString(R.string.update_install_failed_generic) }
+                val message = app.getString(R.string.update_install_status_failed, detail)
+                persistInstallError(app, message)
+                val current = _state.value
+                _state.value = when (current) {
+                    is State.Ready -> current.copy(needsPermission = false, installError = message)
+                    else -> State.InstallFailed(message)
+                }
+            }
+        }
+    }
+
+    private fun persistInstallError(context: Context, message: String) {
+        // commit() so the receiver's failure survives process death right after the broadcast.
+        runCatching {
+            context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                .edit()
+                .putString(INSTALL_ERROR_KEY, message)
+                .commit()
+        }
+    }
+
+    private fun clearPersistedInstallError(context: Context) {
+        runCatching {
+            context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                .edit()
+                .remove(INSTALL_ERROR_KEY)
+                .commit()
         }
     }
 
@@ -519,8 +709,12 @@ object UpdateManager {
     }
 
     /** UI guard: a stale `Ready` state must never offer Install. */
-    internal fun isStaleReady(context: Context, ready: State.Ready): Boolean =
-        isStaleRelease(context, ready.release, ready.file)
+    internal fun isStaleReady(context: Context, ready: State.Ready): Boolean {
+        if (shouldDiscardUpdate(ready.release.version, null)) return true
+        // A deleted corrupt APK is intentionally missing while the error + Check action remain.
+        if (ready.needsRedownload) return false
+        return isStaleRelease(context, ready.release, ready.file)
+    }
 
     private fun clearPendingUpdate(context: Context) {
         val editor = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
@@ -532,6 +726,7 @@ object UpdateManager {
         if (file != null && file.exists()) file.delete()
         cleanUpdatesDirectory(updatesDir(context)) { apkVersion(context, it) }
         clearPendingUpdate(context)
+        clearPersistedInstallError(context)
         _hasUpdate.value = false
         _state.value = State.UpToDate
     }
@@ -566,7 +761,7 @@ object UpdateManager {
         val stateNeedsReset = when (current) {
             is State.Available -> shouldDiscardUpdate(current.release.version, null, BuildConfig.VERSION_NAME, installedCode)
             is State.Downloading -> shouldDiscardUpdate(current.release.version, null, BuildConfig.VERSION_NAME, installedCode)
-            is State.Ready -> isStaleRelease(app, current.release, current.file)
+            is State.Ready -> isStaleReady(app, current)
             else -> false
         }
         if (stateNeedsReset) staleFound = true

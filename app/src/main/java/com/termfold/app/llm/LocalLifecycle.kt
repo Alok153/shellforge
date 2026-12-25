@@ -235,3 +235,18 @@ object LocalLifecycleRules {
     fun isRunning(status: EngineStatus): Boolean =
         !status.userRequestedUnload && (status.phase == "loaded" || status.isLoaded)
 }
+
+/**
+ * Drops the temporary "Loading …" banner once the engine reaches loaded/stopped/error.
+ * Other notices (download complete, unload confirmation) are preserved.
+ */
+internal fun staleLoadingNotice(
+    phase: String,
+    isLoaded: Boolean,
+    message: String?,
+    loadingMessage: String?,
+): String? {
+    if (message == null || loadingMessage == null || message != loadingMessage) return message
+    val terminal = isLoaded || phase == "loaded" || phase == "stopped" || phase == "error"
+    return if (terminal) null else message
+}

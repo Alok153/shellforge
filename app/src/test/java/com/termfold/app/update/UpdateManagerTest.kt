@@ -54,27 +54,40 @@ class UpdateManagerTest {
     }
 
     @Test
-    fun `update installer uses the dedicated FileProvider authority and cache path`() {
-        assertEquals("com.akn.shellforge.fileprovider", UpdateManager.fileProviderAuthority())
-        assertEquals(
-            "com.akn.shellforge.fileprovider",
-            UpdateManager.fileProviderAuthority("com.akn.shellforge"),
-        )
-        assertEquals("com.example.app.fileprovider", UpdateManager.fileProviderAuthority("com.example.app"))
-
+    fun `update installer uses an explicit PackageInstaller receiver and no FileProvider`() {
         val manifest = listOf(
             java.io.File("src/main/AndroidManifest.xml"),
             java.io.File("app/src/main/AndroidManifest.xml"),
         ).first { it.isFile }.readText()
         assertTrue(
-            "Manifest must declare the dedicated .fileprovider authority",
-            manifest.contains("android:authorities=\"\${applicationId}.fileprovider\""),
+            "Manifest must declare the explicit non-exported update receiver",
+            manifest.contains("android:name=\".update.UpdateInstallReceiver\"") &&
+                manifest.contains("android:exported=\"false\""),
+        )
+        assertFalse(
+            "v2.9.7 no longer exposes a dedicated FileProvider for update APKs",
+            manifest.contains("\${applicationId}.fileprovider"),
         )
         val paths = listOf(
             java.io.File("src/main/res/xml/file_paths.xml"),
             java.io.File("app/src/main/res/xml/file_paths.xml"),
         ).first { it.isFile }.readText()
-        assertTrue("FileProvider paths must expose cached update APKs", paths.contains("path=\"updates/\""))
+        assertFalse("FileProvider paths no longer expose update APKs", paths.contains("updates/"))
+
+        val receiverFile = listOf(
+            java.io.File("src/main/java/com/termfold/app/update/UpdateInstallReceiver.kt"),
+            java.io.File("app/src/main/java/com/termfold/app/update/UpdateInstallReceiver.kt"),
+        ).first { it.isFile }.readText()
+        assertTrue(receiverFile.contains("STATUS_PENDING_USER_ACTION"))
+        assertTrue(
+            receiverFile.contains(
+                "IntentCompat.getParcelableExtra(\n                intent,\n                Intent.EXTRA_INTENT,",
+            ) ||
+                receiverFile.contains("IntentCompat.getParcelableExtra(intent, Intent.EXTRA_INTENT"),
+        )
+        assertTrue(receiverFile.contains("Intent.FLAG_ACTIVITY_NEW_TASK"))
+        assertTrue(receiverFile.contains("PackageInstaller.EXTRA_STATUS_MESSAGE"))
+        assertTrue(receiverFile.contains("UpdateManager.onInstallStatus"))
     }
 
     @Test
@@ -88,11 +101,73 @@ class UpdateManagerTest {
     }
 
     @Test
-    fun `APK view intent grants read access and a new task`() {
-        val flags = UpdateManager.installViewFlags()
-        assertTrue("GRANT_READ_URI_PERMISSION flag is set", flags and 0x1 != 0)
-        assertTrue("ACTIVITY_NEW_TASK flag is set", flags and 0x10000000 != 0)
-        assertEquals(0x10000001, flags)
+    fun `downloaded APK validation checks file size ZIP magic SHA and archive identity`() {
+        val dir = java.nio.file.Files.createTempDirectory("apk-validation").toFile()
+        try {
+            assertFalse(
+                "missing APK is rejected",
+                UpdateManager.validateApkFile(File(dir, "missing.apk")).valid,
+            )
+            val empty = File(dir, "empty.apk").apply { writeBytes(ByteArray(0)) }
+            assertFalse(UpdateManager.validateApkFile(empty).valid)
+            val notZip = File(dir, "not-zip.apk").apply { writeBytes("not an apk".toByteArray()) }
+            assertFalse(UpdateManager.validateApkFile(notZip).valid)
+
+            val apkBytes = byteArrayOf(0x50, 0x4B, 0x03, 0x04, 0x14, 0x00, 0x08, 0x00)
+            val apk = File(dir, "ShellForge-2.9.7.apk").apply { writeBytes(apkBytes) }
+            assertTrue("PK 03 04 ZIP magic is accepted", UpdateManager.validateApkFile(apk).valid)
+            assertFalse(
+                "expected release size must match exactly",
+                UpdateManager.validateApkFile(apk, expectedSize = apkBytes.size + 1L).valid,
+            )
+            assertTrue(UpdateManager.validateApkFile(apk, expectedSize = apkBytes.size.toLong()).valid)
+            val digest = java.security.MessageDigest.getInstance("SHA-256")
+                .digest(apkBytes)
+                .joinToString("") { "%02x".format(it) }
+            assertTrue(UpdateManager.validateApkFile(apk, expectedSize = apkBytes.size.toLong(), expectedSha256 = digest).valid)
+            assertFalse(
+                "SHA-256 mismatch is rejected",
+                UpdateManager.validateApkFile(apk, expectedSha256 = "0".repeat(64)).valid,
+            )
+
+            assertTrue(
+                UpdateManager.validateArchiveIdentity(
+                    "com.akn.shellforge",
+                    2907L,
+                    "com.akn.shellforge",
+                    2906L,
+                ).valid,
+            )
+            assertFalse(
+                "a different package name is rejected",
+                UpdateManager.validateArchiveIdentity(
+                    "com.example.impostor",
+                    2907L,
+                    "com.akn.shellforge",
+                    2906L,
+                ).valid,
+            )
+            assertFalse(
+                "equal versionCode is not an update",
+                UpdateManager.validateArchiveIdentity(
+                    "com.akn.shellforge",
+                    2906L,
+                    "com.akn.shellforge",
+                    2906L,
+                ).valid,
+            )
+            assertFalse(
+                "lower versionCode is rejected",
+                UpdateManager.validateArchiveIdentity(
+                    "com.akn.shellforge",
+                    2905L,
+                    "com.akn.shellforge",
+                    2906L,
+                ).valid,
+            )
+        } finally {
+            dir.deleteRecursively()
+        }
     }
 
     @Test
@@ -143,7 +218,7 @@ class UpdateManagerTest {
     }
 
     @Test
-    fun `install flow safely handles permission settings Intent FileProvider and errors`() {
+    fun `install flow validates APK then commits an explicit PackageInstaller session`() {
         val source = listOf(
             java.io.File("src/main/java/com/termfold/app/update/UpdateManager.kt"),
             java.io.File("app/src/main/java/com/termfold/app/update/UpdateManager.kt"),
@@ -151,12 +226,33 @@ class UpdateManagerTest {
         assertTrue(source.contains("canRequestPackageInstalls()"))
         assertTrue(source.contains("Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES"))
         assertTrue(source.contains("package:\${context.packageName}"))
-        assertTrue(source.contains("FileProvider.getUriForFile("))
-        assertTrue(source.contains("fileProviderAuthority(context.packageName)"))
-        assertTrue(source.contains("installViewFlags()"))
-        assertTrue(source.contains("installError = installFailureMessage"))
-        // No mutable PendingIntent callback exists unless the callback Intent is explicit.
-        val callback = source.substringAfter("internal fun explicitCallbackIntent").substringBefore("// The dedicated")
+        assertTrue(source.contains("validateDownloadedApk(app, ready.file, ready.release)"))
+        assertTrue(source.contains("getPackageArchiveInfo(file.absolutePath, 0)"))
+        assertTrue(source.contains("longVersionCode"))
+        assertTrue(source.contains("expectedPackageName = context.packageName"))
+        assertTrue(source.contains("BuildConfig.VERSION_CODE.toLong()"))
+        assertTrue(source.contains("R.string.update_apk_corrupt"))
+        assertTrue(source.contains("needsRedownload = true"))
+        assertTrue(source.contains("PackageInstaller.SessionParams.MODE_FULL_INSTALL"))
+        assertTrue(source.contains("setAppPackageName(app.packageName)"))
+        assertTrue(source.contains("setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED)"))
+        assertTrue(source.contains("Build.VERSION_CODES.S"))
+        assertTrue(source.contains("installer.mySessions"))
+        assertTrue(source.contains("installer.abandonSession(info.sessionId)"))
+        assertTrue(source.contains("session.openWrite(\"base.apk\", 0L, ready.file.length())"))
+        assertTrue(source.contains("session.fsync(out)"))
+        assertTrue(source.contains("PendingIntent.getBroadcast("))
+        assertTrue(source.contains("PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE"))
+        assertTrue(source.contains("explicitCallbackIntent("))
+        assertTrue(source.contains("UpdateInstallReceiver::class.java.name"))
+        assertTrue(source.contains("session.commit(pendingIntent.intentSender)"))
+        assertTrue(source.contains("LocalLlmErrors.sanitizeText"))
+        assertTrue(source.contains("EXTRA_STATUS_MESSAGE") || source.contains("onInstallStatus"))
+        // No legacy FileProvider / ACTION_VIEW handoff remains.
+        assertFalse(source.contains("FileProvider"))
+        assertFalse(source.contains("ACTION_VIEW"))
+        assertFalse(source.contains("installViewFlags"))
+        val callback = source.substringAfter("internal fun explicitCallbackIntent").substringBefore("/** Android 8+")
         assertTrue(callback.contains("setPackage(target.packageName)"))
         assertTrue(callback.contains("setClassName(target.packageName, target.receiverClass)"))
     }
@@ -235,6 +331,30 @@ class UpdateManagerTest {
             File("app/src/main/java/com/termfold/app/TermFoldApp.kt"),
         ).first { it.isFile }.readText()
         assertTrue("app startup cleans stale cached updates", app.contains("UpdateManager.cleanStaleOnStartup(this)"))
+    }
+
+    @Test
+    fun `receiver install failures persist across process recreation and render in UpdatesCard`() {
+        val source = listOf(
+            java.io.File("src/main/java/com/termfold/app/update/UpdateManager.kt"),
+            java.io.File("app/src/main/java/com/termfold/app/update/UpdateManager.kt"),
+        ).first { it.isFile }.readText()
+        assertTrue("receiver failure message key is stored", source.contains("INSTALL_ERROR_KEY = \"install_error\""))
+        assertTrue("failure is persisted with commit", source.contains("persistInstallError(app, message)"))
+        assertTrue("restore surfaces persisted failure", source.contains("State.InstallFailed(installError)"))
+        val receiver = listOf(
+            java.io.File("src/main/java/com/termfold/app/update/UpdateInstallReceiver.kt"),
+            java.io.File("app/src/main/java/com/termfold/app/update/UpdateInstallReceiver.kt"),
+        ).first { it.isFile }.readText()
+        assertTrue(receiver.contains("PackageInstaller.EXTRA_STATUS_MESSAGE"))
+        assertTrue(receiver.contains("UpdateManager.onInstallStatus(context, status, statusMessage)"))
+        val card = listOf(
+            java.io.File("src/main/java/com/termfold/app/ui/screens/UpdatesCard.kt"),
+            java.io.File("app/src/main/java/com/termfold/app/ui/screens/UpdatesCard.kt"),
+        ).first { it.isFile }.readText()
+        assertTrue(card.contains("is State.InstallFailed -> Body(s.message, error = true)"))
+        assertTrue(card.contains("is State.InstallFailed -> listOf(stringResource(R.string.update_check)"))
+        assertTrue(card.contains("s.needsRedownload"))
     }
 
     @Test

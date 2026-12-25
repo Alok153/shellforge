@@ -3,6 +3,7 @@ package com.termfold.app.llm
 import android.app.ActivityManager
 import android.content.Context
 import android.os.Debug
+import android.os.Environment
 import android.os.StatFs
 import java.io.File
 import java.util.Locale
@@ -32,6 +33,8 @@ data class PreflightRequest(
     val totalRamBudgetFraction: Double = PreflightGuard.TOTAL_RAM_BUDGET_FRACTION,
     /** Large MoE disk streaming: keep routed experts mmap-backed and budget only resident RAM. */
     val moeStreaming: Boolean = false,
+    /** True when shared AKN ForgeFactory was requested but All Files Access is not granted. */
+    val storageAccessRequired: Boolean = false,
 )
 
 data class PreflightResult(
@@ -57,6 +60,8 @@ data class PreflightResult(
     val downloadAdvisory: String? = null,
     val moeStreaming: Boolean = false,
     val residentModelBytes: Long = 0L,
+    /** Shared AKN ForgeFactory is unwritable because MANAGE_EXTERNAL_STORAGE is missing. */
+    val storageAccessRequired: Boolean = false,
 ) {
     /** Load needs storage plus the hard total-RAM budget; low momentary RAM may be overridden. */
     val canLoad: Boolean get() = freeSpaceOk && totalRamOk && (availableRamOk || needsLowRamConfirmation)
@@ -78,6 +83,8 @@ object PreflightGuard {
     const val LOW_RAM_OVERRIDE_MIN_TOTAL_BYTES = 12L * 1024 * 1024 * 1024
 
     const val LOW_RAM_NOW_WARNING = "Low free RAM right now — close background apps or load anyway"
+
+    const val FORGE_FACTORY_ACCESS_PROMPT = "Grant All Files Access for AKN ForgeFactory"
 
     /** 2 (K+V) * 32 layers * 8 KV heads * 128 head-dim * ~1.06 bytes for q8_0. */
     const val DEFAULT_KV_BYTES_PER_TOKEN = 69_632L
@@ -116,8 +123,10 @@ object PreflightGuard {
             !availableRamOk &&
             totalRamOk
 
+        val storageAccessMissing = request.storageAccessRequired
+        val rawStorage = max(0L, request.availableStorageBytes)
         val requiredStorage = modelBytes + max(0L, request.storageHeadroomBytes)
-        val freeSpaceOk = max(0L, request.availableStorageBytes) >= requiredStorage
+        val freeSpaceOk = !storageAccessMissing && rawStorage >= requiredStorage
         val warnLimit = (max(0L, request.availableRamBytes) * request.ramWarnFraction.coerceIn(0.0, budgetFraction)).toLong()
         val warning = when {
             streamingNeedsLargePhone -> "MoE Disk Streaming needs at least 12 GB of total RAM " +
@@ -132,8 +141,9 @@ object PreflightGuard {
             else -> null
         }
         val blockReason = when {
+            storageAccessMissing -> FORGE_FACTORY_ACCESS_PROMPT
             !freeSpaceOk -> "Not enough free storage: need ${formatBytes(requiredStorage)}, " +
-                "${formatBytes(max(0L, request.availableStorageBytes))} free."
+                "${formatBytes(rawStorage)} free."
             streamingNeedsLargePhone -> "MoE Disk Streaming needs at least 12 GB total RAM " +
                 "(device has ${formatBytes(totalRam)})."
             !totalRamOk -> "Not enough device RAM: estimated ${formatBytes(estimatedRam)} " +
@@ -143,6 +153,7 @@ object PreflightGuard {
             else -> null
         }
         val downloadAdvisory = when {
+            storageAccessMissing -> null
             !freeSpaceOk -> null
             streamingNeedsLargePhone -> null
             !totalRamOk -> "This model is estimated at ${formatBytes(estimatedRam)}, above the 65% " +
@@ -156,12 +167,12 @@ object PreflightGuard {
             ramLimitBytes = limit,
             requiredStorageBytes = requiredStorage,
             availableRamBytes = max(0L, request.availableRamBytes),
-            availableStorageBytes = max(0L, request.availableStorageBytes),
+            availableStorageBytes = rawStorage,
             availableRamOk = availableRamOk,
             freeSpaceOk = freeSpaceOk,
             ramWarning = warning != null && availableRamOk,
             ramOverLimitBytes = max(0L, estimatedRam - limit),
-            storageShortfallBytes = max(0L, requiredStorage - max(0L, request.availableStorageBytes)),
+            storageShortfallBytes = if (storageAccessMissing) 0L else max(0L, requiredStorage - rawStorage),
             warning = warning,
             blockReason = blockReason,
             totalRamBytes = totalRam,
@@ -171,6 +182,7 @@ object PreflightGuard {
             downloadAdvisory = downloadAdvisory,
             moeStreaming = streaming,
             residentModelBytes = residentModel,
+            storageAccessRequired = storageAccessMissing,
         )
     }
 
@@ -182,11 +194,14 @@ object PreflightGuard {
         engine: EngineKind,
         storagePath: File = context.filesDir,
         moeStreaming: Boolean = false,
+        storageAccessRequired: Boolean = false,
     ): PreflightResult {
         val am = context.getSystemService(ActivityManager::class.java)
         val info = ActivityManager.MemoryInfo()
         am?.getMemoryInfo(info)
-        val availableStorage = runCatching { StatFs(storagePath.absolutePath).availableBytes }.getOrDefault(0L)
+        val missingForgeAccess = storageAccessRequired ||
+            (isForgeFactoryPath(storagePath) && !LocalModelStore.hasStoragePermission(context))
+        val availableStorage = if (missingForgeAccess) 0L else probeStorage(context, storagePath).availableBytes
         return check(
             PreflightRequest(
                 modelBytes = modelBytes,
@@ -196,6 +211,7 @@ object PreflightGuard {
                 kvBytesPerToken = defaultKvBytesPerToken(engine),
                 totalRamBytes = totalRamBytes(context, info),
                 moeStreaming = moeStreaming,
+                storageAccessRequired = missingForgeAccess,
             ),
         )
     }
@@ -285,8 +301,81 @@ object PreflightGuard {
         return kb / 1024L
     }
 
+    /**
+     * 64-bit free-space probe for [path]. Non-existent folders (such as a fresh
+     * `AKN ForgeFactory/gguf/`) are walked up to their nearest existing parent; if `StatFs` still
+     * cannot run, the external-storage root, app `filesDir`, and finally `File.usableSpace` are
+     * tried. Every byte count stays a Long so large volumes above 2 GiB are never truncated.
+     */
+    fun probeStorage(context: Context, path: File = context.filesDir): StorageProbeResult {
+        val fallbacks = ArrayList<File>(2)
+        runCatching { Environment.getExternalStorageDirectory() }.getOrNull()?.let { fallbacks += it }
+        runCatching { context.filesDir }.getOrNull()?.let { fallbacks += it }
+        return probeStorage(
+            path = path,
+            fallbackPaths = fallbacks,
+        )
+    }
+
+    internal fun nearestExistingDirectory(
+        path: File,
+        isDirectory: (File) -> Boolean = { it.isDirectory },
+    ): File? {
+        var current: File? = path.absoluteFile
+        val visited = HashSet<String>()
+        while (current != null && visited.add(current.path)) {
+            if (isDirectory(current)) return current
+            current = current.parentFile
+        }
+        return null
+    }
+
+    internal fun probeStorage(
+        path: File,
+        fallbackPaths: List<File> = emptyList(),
+        isDirectory: (File) -> Boolean = { it.isDirectory },
+        statAvailableBytes: (File) -> Long = { dir -> StatFs(dir.absolutePath).availableBytes },
+        usableSpaceBytes: (File) -> Long = { dir -> dir.usableSpace },
+    ): StorageProbeResult {
+        val candidates = ArrayList<File>()
+        nearestExistingDirectory(path, isDirectory)?.let { candidates += it }
+        fallbackPaths.forEach { fallback ->
+            nearestExistingDirectory(fallback, isDirectory)?.let { dir ->
+                if (candidates.none { it.absolutePath == dir.absolutePath }) candidates += dir
+            }
+        }
+        var resolved: String? = null
+        // First try 64-bit StatFs on every candidate directory (requested parent, external root,
+        // app files dir). Only if all of those throw do we fall back to File.usableSpace.
+        for (dir in candidates) {
+            resolved = dir.absolutePath
+            val stat = runCatching { statAvailableBytes(dir).coerceAtLeast(0L) }.getOrNull()
+            if (stat != null) return StorageProbeResult(stat, dir.absolutePath)
+        }
+        for (dir in candidates) {
+            val usable = runCatching { usableSpaceBytes(dir).coerceAtLeast(0L) }.getOrNull()
+            if (usable != null) return StorageProbeResult(usable, dir.absolutePath)
+        }
+        return StorageProbeResult(0L, resolved)
+    }
+
+    internal fun isForgeFactoryPath(path: File): Boolean {
+        var current: File? = path.absoluteFile
+        val visited = HashSet<String>()
+        while (current != null && visited.add(current.path)) {
+            if (current.name == ForgeFactory.ROOT_NAME) return true
+            current = current.parentFile
+        }
+        return false
+    }
+
     fun availableStorageBytes(context: Context, path: File = context.filesDir): Long =
-        runCatching { StatFs(path.absolutePath).availableBytes }.getOrDefault(0L)
+        probeStorage(context, path).availableBytes
+
+    data class StorageProbeResult(
+        val availableBytes: Long,
+        val resolvedPath: String? = null,
+    )
 
     fun formatBytes(bytes: Long): String {
         if (bytes < 1024L) return "$bytes B"

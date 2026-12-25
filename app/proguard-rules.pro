@@ -55,6 +55,8 @@
     native <methods>;
 }
 -keep class com.termfold.app.llm.LocalLlmService { *; }
+# Explicit PackageInstaller broadcast callback; keep its exact class name for the session PendingIntent.
+-keep class com.termfold.app.update.UpdateInstallReceiver { *; }
 # LiteRT-LM loads engine/session classes reflectively inside its Android SDK.
 -keep class com.google.ai.edge.litertlm.** { *; }
 # MNN-LLM and AKN ShellForge LLM helpers are reached through JNI/reflection. Keep their class

@@ -1,6 +1,7 @@
 package com.termfold.app.llm
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -86,6 +87,7 @@ class NativeBridgeContractTest {
             "-keep class com.google.ai.edge.litertlm.** { *; }",
             "-keep class com.alibaba.mnnllm.** { *; }",
             "-keep class com.termfold.app.llm.LocalLlmService { *; }",
+            "-keep class com.termfold.app.update.UpdateInstallReceiver { *; }",
             "-keepclasseswithmembernames class com.termfold.app.llm.nativebridge.**",
             "-keep class com.termfold.app.sandbox.SandboxHooks { *; }",
             "-keep class com.termfold.app.sandbox.SandboxSystemServiceHooks { *; }",
@@ -141,17 +143,19 @@ class NativeBridgeContractTest {
     }
 
     @Test
-    fun `manifest ships dedicated update FileProvider authority and cache path`() {
+    fun `manifest ships explicit update receiver and regular share FileProviders`() {
         val manifest = listOf(File("src/main/AndroidManifest.xml"), File("app/src/main/AndroidManifest.xml"))
             .first { it.isFile }
             .readText()
-        assertTrue(manifest.contains("android:authorities=\"\${applicationId}.fileprovider\""))
+        assertFalse(manifest.contains("android:authorities=\"\${applicationId}.fileprovider\""))
         assertTrue(manifest.contains("android:authorities=\"\${applicationId}.files\""))
         assertTrue(manifest.contains("android:authorities=\"\${applicationId}.documents\""))
+        assertTrue(manifest.contains("android:name=\".update.UpdateInstallReceiver\""))
+        assertTrue(manifest.contains("android:name=\".update.UpdateInstallReceiver\"\n            android:exported=\"false\""))
         val paths = listOf(File("src/main/res/xml/file_paths.xml"), File("app/src/main/res/xml/file_paths.xml"))
             .first { it.isFile }
             .readText()
-        assertTrue(paths.contains("<cache-path name=\"updates\" path=\"updates/\" />"))
+        assertFalse(paths.contains("<cache-path name=\"updates\" path=\"updates/\" />"))
     }
 
     @Test

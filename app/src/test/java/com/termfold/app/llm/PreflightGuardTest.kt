@@ -6,6 +6,7 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.File
 
 class PreflightGuardTest {
 
@@ -366,5 +367,109 @@ class PreflightGuardTest {
         assertFalse(noStorage.freeSpaceOk)
         assertFalse(noStorage.canDownload)
         assertFalse(noStorage.canLoad)
+    }
+
+    @Test
+    fun `64 bit storage probe preserves 214 GB and resolves non-existent ForgeFactory children`() {
+        val root = java.nio.file.Files.createTempDirectory("storage-probe").toFile()
+        try {
+            val missing = File(root, "AKN ForgeFactory/gguf")
+            assertFalse("test child path must not exist yet", missing.exists())
+            val bytes = 214L * 1024 * 1024 * 1024
+            assertTrue("214 GB exceeds Int.MAX_VALUE", bytes > Int.MAX_VALUE.toLong())
+            var probed: File? = null
+            val result = PreflightGuard.probeStorage(
+                path = missing,
+                fallbackPaths = emptyList(),
+                statAvailableBytes = { dir ->
+                    probed = dir
+                    bytes
+                },
+            )
+            assertEquals("non-existent child resolves to nearest existing parent", root.absolutePath, result.resolvedPath)
+            assertEquals(root.absolutePath, probed?.absolutePath)
+            assertEquals(bytes, result.availableBytes)
+            assertTrue("byte count is not truncated to 32 bits", result.availableBytes > Int.MAX_VALUE.toLong())
+            assertEquals("214.00 GB", PreflightGuard.formatBytes(result.availableBytes))
+
+            val check = PreflightGuard.check(
+                PreflightRequest(
+                    modelBytes = 4L * 1024 * 1024 * 1024,
+                    contextSize = 4096,
+                    availableRamBytes = 16L * 1024 * 1024 * 1024,
+                    availableStorageBytes = result.availableBytes,
+                ),
+            )
+            assertTrue(check.canDownload)
+            assertTrue(check.canLoad)
+            assertTrue(PreflightGuard.isForgeFactoryPath(missing))
+            assertFalse(PreflightGuard.isForgeFactoryPath(File(root, "private/models")))
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `storage probe falls back to usableSpace and configured fallback directories`() {
+        val root = java.nio.file.Files.createTempDirectory("storage-fallback").toFile()
+        try {
+            val target = File(root, "AKN ForgeFactory/gguf")
+            val bytes = 214L * 1024 * 1024 * 1024
+            val viaUsable = PreflightGuard.probeStorage(
+                path = target,
+                fallbackPaths = emptyList(),
+                statAvailableBytes = { throw IllegalStateException("StatFs failed") },
+                usableSpaceBytes = { dir -> if (dir == root) bytes else 0L },
+            )
+            assertEquals(root.absolutePath, viaUsable.resolvedPath)
+            assertEquals(bytes, viaUsable.availableBytes)
+
+            val fallbackDir = File(root, "files").apply { mkdirs() }
+            val externalDir = File(root, "external").apply { mkdirs() }
+            val noTarget = PreflightGuard.probeStorage(
+                path = File(root, "AKN ForgeFactory/gguf"),
+                fallbackPaths = listOf(externalDir, fallbackDir),
+                isDirectory = { it.absolutePath == fallbackDir.absolutePath || it.absolutePath == externalDir.absolutePath },
+                statAvailableBytes = { dir ->
+                    if (dir == fallbackDir) bytes else throw IllegalStateException("StatFs failed")
+                },
+                usableSpaceBytes = { dir -> if (dir == externalDir) 0L else bytes },
+            )
+            assertEquals(fallbackDir.absolutePath, noTarget.resolvedPath)
+            assertEquals(bytes, noTarget.availableBytes)
+
+            val viaFilesFallback = PreflightGuard.probeStorage(
+                path = File("/definitely/missing/AKN ForgeFactory/gguf"),
+                fallbackPaths = listOf(fallbackDir),
+                isDirectory = { it.absolutePath == fallbackDir.absolutePath },
+                statAvailableBytes = { dir -> if (dir == fallbackDir) bytes else 0L },
+                usableSpaceBytes = { 0L },
+            )
+            assertEquals(fallbackDir.absolutePath, viaFilesFallback.resolvedPath)
+            assertEquals(bytes, viaFilesFallback.availableBytes)
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `missing ForgeFactory permission prompts access instead of low storage`() {
+        val result = PreflightGuard.check(
+            PreflightRequest(
+                modelBytes = 4_000_000_000L,
+                contextSize = 4096,
+                availableRamBytes = 16_000_000_000L,
+                availableStorageBytes = 0L,
+                storageAccessRequired = true,
+            ),
+        )
+        assertFalse(result.freeSpaceOk)
+        assertFalse(result.canDownload)
+        assertFalse(result.canLoad)
+        assertTrue(result.storageAccessRequired)
+        assertEquals("Grant All Files Access for AKN ForgeFactory", result.blockReason)
+        assertEquals(PreflightGuard.FORGE_FACTORY_ACCESS_PROMPT, result.blockReason)
+        assertFalse(result.blockReason!!.contains("Not enough free storage"))
+        assertEquals(0L, result.storageShortfallBytes)
     }
 }

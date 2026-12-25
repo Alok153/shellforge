@@ -67,6 +67,7 @@ fun UpdatesCard(embedded: Boolean = false) {
             State.Checking -> Body(stringResource(R.string.update_checking))
             State.UpToDate -> Body(stringResource(R.string.update_latest))
             is State.Failed -> Body(stringResource(R.string.update_failed, s.message), error = true)
+            is State.InstallFailed -> Body(s.message, error = true)
             is State.Available -> {
                 Body(stringResource(R.string.update_available, s.release.version), strong = true)
                 Notes(s.release.notes)
@@ -89,6 +90,10 @@ fun UpdatesCard(embedded: Boolean = false) {
             is State.Ready -> {
                 if (readyIsStale) {
                     Body(stringResource(R.string.update_latest))
+                } else if (s.needsRedownload) {
+                    s.installError?.takeIf { it.isNotBlank() }?.let { error ->
+                        Body(error, error = true)
+                    }
                 } else {
                     Body(stringResource(R.string.update_ready, s.release.version), strong = true)
                     if (s.needsPermission) {
@@ -107,12 +112,12 @@ fun UpdatesCard(embedded: Boolean = false) {
         val actions = when (val s = state) {
             State.Checking, is State.Downloading -> emptyList()
             is State.Available -> listOf(stringResource(R.string.update_download) to { UpdateManager.download(context) })
-            is State.Ready -> if (readyIsStale) {
+            is State.Ready -> if (readyIsStale || s.needsRedownload) {
                 listOf(stringResource(R.string.update_check) to { UpdateManager.check(context) })
             } else {
                 listOf(stringResource(R.string.update_install) to { UpdateManager.install(context) })
             }
-            is State.Failed -> listOf(stringResource(R.string.update_check) to { UpdateManager.check(context) })
+            is State.Failed, is State.InstallFailed -> listOf(stringResource(R.string.update_check) to { UpdateManager.check(context) })
             else -> listOf(stringResource(R.string.update_check) to { UpdateManager.check(context) })
         }
         if (actions.isNotEmpty()) {

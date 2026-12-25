@@ -116,6 +116,8 @@ class LocalLlmService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        // Configure the persistent OpenCL program cache before any native backend is created/loaded.
+        OpenClProgramCache.configure(applicationContext)
         LocalModelStore.localDir(this).mkdirs()
         Notifier.ensureChannels(this)
         Notifier.cancelLocalModelStopped(this)
