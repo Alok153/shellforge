@@ -40,10 +40,13 @@ data class LlamaNativeConfig(
         }
 
     /** Effective layer offload after the runtime OpenCL probe (CPU fallback when unavailable). */
-    fun resolvedGpuLayers(openClAvailable: Boolean, adreno: Boolean = true): Int =
-        if (!openClRequested || !openClAvailable) 0
-        else if (!adreno && gpuLayers != 0) gpuLayers
-        else gpuLayers
+    fun resolvedGpuLayers(openClAvailable: Boolean, adreno: Boolean = true): Int {
+        @Suppress("UNUSED_VARIABLE")
+        val adrenoHint = adreno
+        return if (!openClRequested || !openClAvailable) 0
+        else if (gpuLayers != 0) gpuLayers
+        else LlamaConfigBuilder.DEFAULT_GPU_LAYERS
+    }
 }
 
 object LlamaConfigBuilder {
@@ -57,6 +60,7 @@ object LlamaConfigBuilder {
     const val FLASH_ATTN_ENABLED = 1
     const val MOE_EXPERT_PATTERN = "\\.ffn_(up|down|gate|gate_up)_(ch|)exps"
     const val DEFAULT_GPU_THREADS = 4
+    const val DEFAULT_GPU_LAYERS = 99
     const val DEFAULT_THREADS_BATCH = 6
     const val DEFAULT_BATCH = 512
     const val DEFAULT_UBATCH = 256
@@ -88,13 +92,12 @@ object LlamaConfigBuilder {
             config.contextSize
         }
         val ctx = rawCtx.coerceIn(MIN_CONTEXT, MAX_CONTEXT)
-        val wantsGpu = config.backend == BackendPreference.GPU ||
-            config.backend == BackendPreference.HYBRID ||
-            config.backend == BackendPreference.AUTO
-        val gpuMode = config.backend == BackendPreference.GPU || config.backend == BackendPreference.HYBRID
-        // Default to 4 CPU threads across every mode; the JNI bridge uses 6 batch threads,
-        // n_batch=512 / n_ubatch=256, mmap without mlock and prompt KV prefix reuse.
-        val threads = config.threads.coerceIn(1, 16)
+        val wantsGpu = config.backend.wantsGpu
+        // Auto/GPU(OpenCL)/GPU+CPU share the Adreno OpenCL fast path: 99 offloaded layers,
+        // f16 KV cache, 4/6 threads and flash attention when the runtime supports it. The JNI
+        // bridge probes OpenCL at load time and falls back to SIMD CPU cleanly when unavailable.
+        val gpuMode = wantsGpu
+        val threads = if (gpuMode) DEFAULT_GPU_THREADS else config.threads.coerceIn(1, 16)
         val requestedKv = config.kvCacheType.trim().lowercase()
         val effectiveKvName = if (gpuMode && (requestedKv.isBlank() || requestedKv == "q8_0" || requestedKv == "q8")) {
             "f16"
@@ -121,9 +124,9 @@ object LlamaConfigBuilder {
             threadsBatch = threadsBatch.coerceIn(1, 16),
             batch = minOf(DEFAULT_BATCH, ctx),
             ubatch = minOf(DEFAULT_UBATCH, ctx),
-            // Negative means all layers when OpenCL is active; the JNI bridge forces 0 (CPU)
+            // 99 layers = full GPU offload when OpenCL is active; the JNI bridge forces 0 (CPU)
             // when no OpenCL ICD/vendor library is present or model load fails on the GPU path.
-            gpuLayers = if (wantsGpu) -1 else 0,
+            gpuLayers = if (wantsGpu) DEFAULT_GPU_LAYERS else 0,
             nCpuMoeLayers = moe,
             useMmap = useMmap,
             kvTypeK = kv,

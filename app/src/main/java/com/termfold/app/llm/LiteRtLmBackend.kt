@@ -56,7 +56,7 @@ class LiteRtLmBackend(
     private var decodeTokensPerSec: Double = 0.0
 
     @Volatile
-    private var backendLabel: String = "CPU"
+    private var backendLabel: String = "CPU (SIMD)"
 
     @Volatile
     private var backendNote: String? = null
@@ -114,7 +114,7 @@ class LiteRtLmBackend(
                 backendLabel = when (spec.backend) {
                     BackendPreference.GPU -> "LiteRT GPU"
                     BackendPreference.NPU -> "LiteRT NPU"
-                    else -> "CPU"
+                    else -> "CPU (SIMD)"
                 }
                 backendNote = when (spec.backend) {
                     BackendPreference.GPU -> "LiteRT-LM GPU accelerator active"
@@ -148,7 +148,7 @@ class LiteRtLmBackend(
             tokensPerSec = 0.0
             prefillTokensPerSec = 0.0
             decodeTokensPerSec = 0.0
-            backendLabel = "CPU"
+            backendLabel = "CPU (SIMD)"
             backendNote = null
         }
     }
@@ -162,7 +162,7 @@ class LiteRtLmBackend(
         check(eng != null) { "No local LiteRT-LM model is loaded" }
         val cfg = loaded
         val adapted = OpenAiProtocol.adaptMessages(request)
-        val enableThinking = request.enableThinking ?: cfg?.thinkingMode ?: true
+        val enableThinking = request.enableThinking ?: cfg?.thinkingMode ?: false
         val prompt = OpenAiProtocol.adaptThinkingPrompt(
             prompt = OpenAiProtocol.toSinglePrompt(adapted, cfg?.modelPath.orEmpty()),
             enableThinking = enableThinking,

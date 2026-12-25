@@ -33,12 +33,13 @@ class ConfigBuildersTest {
         assertEquals(6, spec.threadsBatch)
         assertEquals(512, spec.batch)
         assertEquals(256, spec.ubatch)
-        assertEquals(-1, spec.gpuLayers)
+        assertEquals(LlamaConfigBuilder.DEFAULT_GPU_LAYERS, spec.gpuLayers)
+        assertEquals(99, spec.gpuLayers)
         assertTrue(spec.openClRequested)
         assertEquals(0, spec.nCpuMoeLayers)
         assertTrue(spec.useMmap)
-        assertEquals(LlamaConfigBuilder.GGML_TYPE_Q8_0, spec.kvTypeK)
-        assertEquals(LlamaConfigBuilder.GGML_TYPE_Q8_0, spec.kvTypeV)
+        assertEquals(LlamaConfigBuilder.GGML_TYPE_F16, spec.kvTypeK)
+        assertEquals(LlamaConfigBuilder.GGML_TYPE_F16, spec.kvTypeV)
         assertEquals(LlamaConfigBuilder.FLASH_ATTN_ENABLED, spec.flashAttention)
         assertNull(spec.moeTensorPattern)
         assertEquals(
@@ -46,7 +47,7 @@ class ConfigBuildersTest {
             spec.environment,
         )
         assertEquals(0, spec.resolvedGpuLayers(openClAvailable = false))
-        assertEquals(-1, spec.resolvedGpuLayers(openClAvailable = true))
+        assertEquals(99, spec.resolvedGpuLayers(openClAvailable = true))
 
         val cpu = LlamaConfigBuilder.build(
             load(EngineKind.LLAMA_CPP, backend = BackendPreference.CPU),
@@ -60,7 +61,7 @@ class ConfigBuildersTest {
     @Test
     fun `llama config clamps context threads and supports KV types and MoE offload`() {
         val low = LlamaConfigBuilder.build(
-            load(EngineKind.LLAMA_CPP, contextSize = 128).copy(
+            load(EngineKind.LLAMA_CPP, contextSize = 128, backend = BackendPreference.CPU).copy(
                 threads = 0,
                 useMmap = false,
                 flashAttention = false,
@@ -73,6 +74,9 @@ class ConfigBuildersTest {
         assertEquals(6, low.threadsBatch)
         assertEquals(512, low.batch)
         assertEquals(256, low.ubatch)
+        assertEquals(0, low.gpuLayers)
+        assertFalse(low.openClRequested)
+        assertTrue(low.environment.isEmpty())
         assertFalse(low.useMmap)
         assertEquals(LlamaConfigBuilder.FLASH_ATTN_DISABLED, low.flashAttention)
         assertEquals(LlamaConfigBuilder.GGML_TYPE_F16, low.kvTypeK)
@@ -80,7 +84,7 @@ class ConfigBuildersTest {
         assertEquals(LlamaConfigBuilder.MOE_EXPERT_PATTERN, low.moeTensorPattern)
 
         val high = LlamaConfigBuilder.build(
-            load(EngineKind.LLAMA_CPP, contextSize = 99_999).copy(
+            load(EngineKind.LLAMA_CPP, contextSize = 99_999, backend = BackendPreference.CPU).copy(
                 threads = 64,
                 kvCacheType = "q4_0",
                 nCpuMoe = 1000,
@@ -91,6 +95,7 @@ class ConfigBuildersTest {
         assertEquals(16, high.threadsBatch)
         assertEquals(512, high.batch)
         assertEquals(256, high.ubatch)
+        assertEquals(0, high.gpuLayers)
         assertEquals(LlamaConfigBuilder.GGML_TYPE_Q4_0, high.kvTypeK)
         assertEquals(128, high.nCpuMoeLayers)
 
@@ -105,7 +110,7 @@ class ConfigBuildersTest {
         val spec = LlamaConfigBuilder.build(
             load(EngineKind.LLAMA_CPP, backend = BackendPreference.GPU),
         )
-        assertEquals(-1, spec.gpuLayers)
+        assertEquals(99, spec.gpuLayers)
         assertTrue(spec.openClRequested)
         assertEquals(LlamaConfigBuilder.GGML_TYPE_F16, spec.kvTypeK)
         assertEquals(LlamaConfigBuilder.GGML_TYPE_F16, spec.kvTypeV)
@@ -121,18 +126,21 @@ class ConfigBuildersTest {
         )
         // Explicit CPU fallback yields no GPU layers.
         assertEquals(0, spec.resolvedGpuLayers(openClAvailable = false))
+        assertEquals(99, spec.resolvedGpuLayers(openClAvailable = true))
         assertNull(spec.moeTensorPattern)
 
-        // Explicit thread counts are honoured rather than overwritten by core-count heuristics.
+        // GPU/OpenCL always uses the fixed 4/6 thread pair, even if a stale config asks for 8.
         val explicit = LlamaConfigBuilder.build(
             load(EngineKind.LLAMA_CPP, backend = BackendPreference.GPU).copy(threads = 8),
         )
-        assertEquals(8, explicit.threads)
+        assertEquals(LlamaConfigBuilder.DEFAULT_GPU_THREADS, explicit.threads)
+        assertEquals(4, explicit.threads)
+        assertEquals(LlamaConfigBuilder.DEFAULT_THREADS_BATCH, explicit.threadsBatch)
         assertEquals(6, explicit.threadsBatch)
     }
 
     @Test
-    fun `default LoadConfig uses four threads and thinking mode defaults on`() {
+    fun `default LoadConfig uses four threads and thinking mode defaults off`() {
         val config = LoadConfig(
             modelPath = "/models/Model-Q4_K_M.gguf",
             modelId = "model",
@@ -143,7 +151,7 @@ class ConfigBuildersTest {
         assertEquals(BackendPreference.AUTO, config.backend)
         assertTrue(config.useMmap)
         assertTrue(config.flashAttention)
-        assertTrue(config.thinkingMode)
+        assertFalse(config.thinkingMode)
         assertEquals(256, config.cacheReuse)
         assertEquals(1024, config.cacheRamMib)
 
@@ -151,7 +159,7 @@ class ConfigBuildersTest {
         assertEquals(4, restored.threads)
         assertTrue(restored.useMmap)
         assertTrue(restored.flashAttention)
-        assertTrue(restored.thinkingMode)
+        assertFalse(restored.thinkingMode)
 
         // Older persisted configs without the thread/thinking keys pick up the new defaults.
         val legacy = LoadConfig.fromJson(
@@ -161,10 +169,20 @@ class ConfigBuildersTest {
                 .put("engine", "LLAMA_CPP"),
         )
         assertEquals(4, legacy.threads)
-        assertTrue(legacy.thinkingMode)
+        assertFalse(legacy.thinkingMode)
 
-        val off = LoadConfig.fromJson(config.copy(thinkingMode = false).toJson())
-        assertFalse(off.thinkingMode)
+        val on = LoadConfig.fromJson(config.copy(thinkingMode = true).toJson())
+        assertTrue(on.thinkingMode)
+
+        val entry = LocalModelEntry(
+            id = "qwen3",
+            name = "Qwen3",
+            engine = EngineKind.LLAMA_CPP,
+            path = "/models/qwen3.gguf",
+            sizeBytes = 1L,
+        )
+        assertFalse(entry.toLoadConfig().thinkingMode)
+        assertTrue(entry.toLoadConfig(thinkingMode = true).thinkingMode)
     }
 
     @Test
@@ -173,8 +191,10 @@ class ConfigBuildersTest {
             load(EngineKind.LLAMA_CPP, backend = BackendPreference.HYBRID)
                 .copy(nCpuMoe = 24, kvCacheType = "f16"),
         )
-        assertEquals(-1, spec.gpuLayers)
+        assertEquals(99, spec.gpuLayers)
         assertEquals(24, spec.nCpuMoeLayers)
+        assertEquals(LlamaConfigBuilder.DEFAULT_GPU_THREADS, spec.threads)
+        assertEquals(LlamaConfigBuilder.DEFAULT_THREADS_BATCH, spec.threadsBatch)
         assertEquals(LlamaConfigBuilder.GGML_TYPE_F16, spec.kvTypeK)
         assertEquals(LlamaConfigBuilder.MOE_EXPERT_PATTERN, spec.moeTensorPattern)
         assertEquals("1", spec.environment[LlamaConfigBuilder.OPENCL_ADRENO_XMEM_ENV])
@@ -283,7 +303,7 @@ class ConfigBuildersTest {
         assertEquals(6, call.nThreadsBatch)
         assertEquals(512, call.nBatch)
         assertEquals(256, call.nUbatch)
-        assertEquals(-1, call.nGpuLayers)
+        assertEquals(99, call.nGpuLayers)
         assertTrue(call.useMmap)
         assertEquals(LlamaConfigBuilder.GGML_TYPE_F16, call.kvTypeK)
         assertEquals(LlamaConfigBuilder.GGML_TYPE_F16, call.kvTypeV)

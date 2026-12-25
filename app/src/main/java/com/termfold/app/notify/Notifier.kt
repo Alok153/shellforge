@@ -454,6 +454,12 @@ object Notifier {
         runCatching { NotificationManagerCompat.from(context).cancel(LOCAL_RECOVERY_TAG, 0) }
     }
 
+    /** Cancels both the ongoing Local Models notification and any crashed/LMKD recovery alert. */
+    fun cancelAllLocalModels(context: Context) {
+        cancelLocalModelStopped(context)
+        runCatching { NotificationManagerCompat.from(context).cancel(LOCAL_MODELS_ID) }
+    }
+
     /** Session keys are "folderId/sessionId". */
     fun placeOf(sessionKey: String): AppPresence.Place? {
         val slash = sessionKey.indexOf('/')

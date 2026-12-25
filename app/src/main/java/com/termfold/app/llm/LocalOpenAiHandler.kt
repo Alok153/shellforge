@@ -8,6 +8,7 @@ import java.util.UUID
  * Routes the localhost OpenAI-compatible endpoints:
  *
  *  - `GET /health` — engine, model, live tokens/sec and RSS MB;
+ *  - `POST /internal/unload` — loopback-only manual unload fallback when IPC is stale;
  *  - `GET /v1/models` — known local model ids;
  *  - `POST /v1/chat/completions` — JSON completion, SSE streaming, and OpenAI `tools` /
  *    `tool_choice` adaptation (buffered when tools are present so tool_call deltas stay valid).
@@ -19,11 +20,13 @@ class LocalOpenAiHandler(
     private val generateBlocking: (GenerationRequest, (String) -> Unit) -> String,
     private val maxTokensForLoaded: () -> Int = { 512 },
     private val nowMillis: () -> Long = { System.currentTimeMillis() },
-    private val defaultThinkingMode: () -> Boolean = { true },
+    private val defaultThinkingMode: () -> Boolean = { false },
+    private val onUnloadRequest: (() -> Unit)? = null,
 ) {
 
     fun handle(request: LocalHttpRequest, response: LocalHttpResponse) {
         when {
+            request.path == "/internal/unload" -> handleInternalUnload(request, response)
             request.path == "/health" -> handleHealth(request, response)
             request.path == "/v1/models" -> handleModels(request, response)
             request.path == "/v1/chat/completions" -> handleChat(request, response)
@@ -32,6 +35,28 @@ class LocalOpenAiHandler(
                 OpenAiProtocol.errorJson("Unknown endpoint: ${request.path}", "invalid_request_error"),
             )
         }
+    }
+
+    private fun handleInternalUnload(request: LocalHttpRequest, response: LocalHttpResponse) {
+        if (request.method != "POST") {
+            response.sendJson(
+                405,
+                OpenAiProtocol.errorJson("Use POST /internal/unload", "invalid_request_error"),
+                mapOf("Allow" to "POST"),
+            )
+            return
+        }
+        // Reply and close the loopback socket before scheduling teardown so the caller receives
+        // the acknowledgement even though the engine process exits immediately afterwards.
+        response.sendJson(
+            200,
+            JSONObject()
+                .put("status", "ok")
+                .put("unloading", true)
+                .put("user_requested_unload", true)
+                .toString(),
+        )
+        runCatching { onUnloadRequest?.invoke() }
     }
 
     private fun handleHealth(request: LocalHttpRequest, response: LocalHttpResponse) {
@@ -48,6 +73,7 @@ class LocalOpenAiHandler(
             .put("status", "ok")
             .put("phase", status.phase)
             .put("loaded", status.isLoaded)
+            .put("user_requested_unload", status.userRequestedUnload)
             .put("engine", status.engine ?: "none")
             .put("model", status.modelName ?: status.modelId ?: JSONObject.NULL)
             .put("model_id", status.modelId ?: JSONObject.NULL)

@@ -5,6 +5,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.os.Build
+import android.os.SystemClock
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -94,6 +95,8 @@ import com.termfold.app.llm.OpenClRuntime
 import com.termfold.app.llm.PreflightGuard
 import com.termfold.app.llm.PreflightRequest
 import com.termfold.app.llm.ServerConfig
+import com.termfold.app.llm.activeModelBackendLine
+import com.termfold.app.llm.asManualUnloadStopped
 import com.termfold.app.llm.errorReport
 import com.termfold.app.llm.serverErrorReport
 import com.termfold.app.llm.resolvedBackendReason
@@ -148,6 +151,9 @@ private suspend fun readSnapshot(context: Context): LocalModelsSnapshot {
  * 1-Tap "Use Local Model": wires OpenCode, Pi, Free-Pi and Repair Agent to the loaded local model
  * and the loopback OpenAI server, and adds the matching default-session presets.
  */
+/** Minimum time the disabled "Unloading..." action stays visible after a manual unload tap. */
+private const val MIN_UNLOADING_MS = 350L
+
 @Composable
 internal fun LocalModelWiringCard(
     defaults: List<DefaultSession>,
@@ -155,6 +161,8 @@ internal fun LocalModelWiringCard(
     onDeleteDefaultSession: (String) -> Unit,
     modifier: Modifier = Modifier,
     onOpenLocalModels: (() -> Unit)? = null,
+    statusOverride: EngineStatus? = null,
+    wiringOverride: Boolean? = null,
 ) {
     val context = LocalContext.current
     val app = context.applicationContext
@@ -166,6 +174,8 @@ internal fun LocalModelWiringCard(
     var busy by remember { mutableStateOf(false) }
     var notice by remember { mutableStateOf<String?>(null) }
     var noticeError by remember { mutableStateOf<LocalLlmError?>(null) }
+    val shownStatus = statusOverride ?: status
+    val shownEnabled = wiringOverride ?: enabled
 
     LaunchedEffect(Unit) {
         while (isActive) {
@@ -190,7 +200,7 @@ internal fun LocalModelWiringCard(
 
     fun setWiring(enable: Boolean) {
         if (busy) return
-        if (enable && !status.isLoaded) {
+        if (enable && !shownStatus.isLoaded) {
             notice = context.getString(R.string.local_models_use_need_loaded)
             noticeError = null
             return
@@ -241,7 +251,7 @@ internal fun LocalModelWiringCard(
 
     Column(
         modifier = modifier
-            .localCard(active = enabled || status.isLoaded)
+            .localCard(active = shownEnabled || shownStatus.isLoaded)
             .padding(horizontal = 13.dp, vertical = 10.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -249,7 +259,7 @@ internal fun LocalModelWiringCard(
             Spacer(Modifier.width(7.dp))
             Text(
                 text = stringResource(
-                    if (enabled) R.string.local_models_use_on_title else R.string.local_models_use_title,
+                    if (shownEnabled) R.string.local_models_use_on_title else R.string.local_models_use_title,
                 ),
                 style = MaterialTheme.typography.bodyMedium,
                 fontWeight = FontWeight.SemiBold,
@@ -263,13 +273,13 @@ internal fun LocalModelWiringCard(
                 modifier = Modifier
                     .height(30.dp)
                     .clip(RoundedCornerShape(9.dp))
-                    .background(if (enabled) Palette.Field else Palette.Accent)
+                    .background(if (shownEnabled) Palette.Field else Palette.Accent)
                     .border(
                         1.dp,
-                        if (enabled) Palette.BorderSoft else Color.Transparent,
+                        if (shownEnabled) Palette.BorderSoft else Color.Transparent,
                         RoundedCornerShape(9.dp),
                     )
-                    .clickable(enabled = !busy, onClick = { setWiring(!enabled) })
+                    .clickable(enabled = !busy, onClick = { setWiring(!shownEnabled) })
                     .padding(horizontal = 11.dp),
                 contentAlignment = Alignment.Center,
             ) {
@@ -277,15 +287,15 @@ internal fun LocalModelWiringCard(
                     CircularProgressIndicator(
                         Modifier.size(13.dp),
                         strokeWidth = 2.dp,
-                        color = if (enabled) Palette.TextDim else Palette.OnAccent,
+                        color = if (shownEnabled) Palette.TextDim else Palette.OnAccent,
                     )
                 } else {
                     Text(
                         text = stringResource(
-                            if (enabled) R.string.local_models_use_turn_off else R.string.local_models_use_turn_on,
+                            if (shownEnabled) R.string.local_models_use_turn_off else R.string.local_models_use_turn_on,
                         ),
                         style = MaterialTheme.typography.labelMedium.copy(fontSize = 12.sp),
-                        color = if (enabled) Palette.Text else Palette.OnAccent,
+                        color = if (shownEnabled) Palette.Text else Palette.OnAccent,
                         maxLines = 1,
                     )
                 }
@@ -294,21 +304,21 @@ internal fun LocalModelWiringCard(
         Spacer(Modifier.height(3.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
-                text = if (status.isLoaded) {
-                    "${status.modelName ?: status.modelId} · ${status.engine ?: "local"} · " +
-                        PreflightGuard.formatRssShort(status.rssMb)
-                } else if (status.phase == "loading") {
+                text = if (shownStatus.isLoaded) {
+                    "${shownStatus.modelName ?: shownStatus.modelId} · ${shownStatus.engine ?: "local"} · " +
+                        PreflightGuard.formatRssShort(shownStatus.rssMb)
+                } else if (shownStatus.phase == "loading") {
                     stringResource(R.string.local_models_phase_loading)
                 } else {
                     stringResource(R.string.local_models_no_model_loaded)
                 },
                 style = MaterialTheme.typography.labelSmall.copy(fontFamily = Mono, fontSize = 10.sp),
-                color = if (status.isLoaded) Palette.Green else Palette.TextFaint,
+                color = if (shownStatus.isLoaded) Palette.Green else Palette.TextFaint,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
-            if (onOpenLocalModels != null && !enabled) {
+            if (onOpenLocalModels != null && !shownEnabled) {
                 Spacer(Modifier.width(6.dp))
                 Text(
                     text = stringResource(R.string.local_models_open),
@@ -322,7 +332,7 @@ internal fun LocalModelWiringCard(
                 )
             }
         }
-        if (enabled) {
+        if (shownEnabled) {
             Spacer(Modifier.height(2.dp))
             Text(
                 text = "${stringResource(R.string.local_models_wired_line)} · ${server.baseUrl}",
@@ -400,6 +410,10 @@ fun LocalModelsScreen(
     var scanningExternal by remember { mutableStateOf(false) }
     var rescanPending by remember { mutableStateOf(false) }
     var canReload by remember { mutableStateOf(false) }
+    // Manual unload is optimistic + sticky until a fresh Load starts: stale /health snapshots
+    // must never snap ACTIVE MODEL back to Running while the native engine tears down.
+    var unloading by remember { mutableStateOf(false) }
+    var optimisticUnload by remember { mutableStateOf(false) }
     val runtimeCaps = remember(app) {
         val openCl = OpenClRuntime.detectDevice()
         val nativeLibs = runCatching {
@@ -418,11 +432,18 @@ fun LocalModelsScreen(
     }
 
     fun applySnapshot(snapshot: LocalModelsSnapshot) {
-        val becameLoaded = snapshot.status.isLoaded && !status.isLoaded
+        val incoming = snapshot.status
+        val newLoadStarted = incoming.phase == "loading" && !incoming.userRequestedUnload
+        if (newLoadStarted) optimisticUnload = false
+        // While a manual unload is pending/sticky, ignore stale Running/Loading snapshots (and
+        // transitional unloading statuses) that were read before the engine stopped.
+        val ignoreStatus = optimisticUnload && !newLoadStarted &&
+            !(incoming.userRequestedUnload && incoming.phase == "stopped")
+        val becameLoaded = !status.isLoaded && !ignoreStatus && incoming.isLoaded
         entries = snapshot.entries
-        status = snapshot.status
+        if (!ignoreStatus) status = incoming
         serverConfig = snapshot.server
-        wiringEnabled = snapshot.wiringEnabled
+        if (!optimisticUnload) wiringEnabled = snapshot.wiringEnabled
         availableRamBytes = snapshot.availableRamBytes
         availableStorageBytes = snapshot.availableStorageBytes
         totalRamBytes = snapshot.totalRamBytes
@@ -640,6 +661,8 @@ fun LocalModelsScreen(
 
     fun loadConfig(entry: LocalModelEntry, config: LoadConfig) {
         errorText = null
+        unloading = false
+        optimisticUnload = false
         runCatching { com.termfold.app.llm.LocalLlmMonitor.cancelRecovery(app) }
         val modelLabel = config.modelName.ifBlank { config.modelId }
         message = context.getString(R.string.local_models_load_started, modelLabel)
@@ -661,20 +684,41 @@ fun LocalModelsScreen(
     }
 
     fun unloadActive() {
+        if (unloading) return
+        val startedAt = SystemClock.elapsedRealtime()
+        unloading = true
+        optimisticUnload = true
+        errorText = null
+        message = context.getString(R.string.local_models_unloaded_ram_freed)
+        // Flip the whole screen immediately: ACTIVE MODEL -> Stopped, Use Local Model OFF,
+        // No model loaded, model cards Unload -> Load; /health polling cannot undo this.
+        status = status.asManualUnloadStopped()
+        wiringEnabled = false
         scope.launch {
-            errorText = null
+            var failed = false
             LocalLlmClient.unloadModel(app).onFailure {
+                failed = true
+                message = null
                 errorText = LocalLlmErrors.fromThrowable(
                     it,
                     context.getString(R.string.local_models_unload_summary),
                 )
             }
+            // Keep the disabled "Unloading..." state visible briefly even though IPC returns
+            // as soon as the intent is queued and the isolated process frees memory asynchronously.
+            val elapsed = SystemClock.elapsedRealtime() - startedAt
+            if (elapsed < MIN_UNLOADING_MS) delay(MIN_UNLOADING_MS - elapsed)
+            if (failed) optimisticUnload = false
+            unloading = false
+            runCatching { applySnapshot(readSnapshot(context)) }
         }
     }
 
     fun reloadLast() {
-        if (!canReload) return
+        if (!canReload || unloading) return
         errorText = null
+        optimisticUnload = false
+        unloading = false
         runCatching { com.termfold.app.llm.LocalLlmMonitor.cancelRecovery(app) }
         scope.launch {
             LocalLlmClient.reloadLast(app).onFailure {
@@ -864,7 +908,7 @@ fun LocalModelsScreen(
                 moeCacheMib = 512,
                 cacheReuse = 256,
                 cacheRamMib = 1024,
-                thinkingMode = true,
+                thinkingMode = false,
             ),
         )
     }
@@ -885,6 +929,8 @@ fun LocalModelsScreen(
                     defaults = defaults,
                     onAddDefaultSession = onAddDefaultSession,
                     onDeleteDefaultSession = onDeleteDefaultSession,
+                    statusOverride = status,
+                    wiringOverride = if (optimisticUnload || unloading) false else null,
                 )
             }
             item { Spacer(Modifier.height(10.dp)) }
@@ -901,6 +947,7 @@ fun LocalModelsScreen(
                     serverError = serverError,
                     onUnload = { unloadActive() },
                     onReload = { reloadLast() },
+                    unloading = unloading,
                     canReload = canReload,
                     onToggleServerSettings = { showServerSettings = !showServerSettings },
                     onPortChange = { portText = it.filter { ch -> ch.isDigit() }.take(5) },
@@ -1194,6 +1241,7 @@ fun LocalModelsScreen(
                             ImportedModelCard(
                                 entry = entry,
                                 status = status,
+                                unloading = unloading,
                                 onLoad = { loadReadyEntry(entry) },
                                 onUnload = { unloadActive() },
                                 onDelete = { pendingDelete = entry },
@@ -1268,6 +1316,7 @@ fun LocalModelsScreen(
                                     ),
                                 )
                             },
+                            unloading = unloading,
                             onUnload = { unloadActive() },
                             onDelete = { pendingDelete = it },
                         )
@@ -1290,6 +1339,7 @@ fun LocalModelsScreen(
                         ImportedModelCard(
                             entry = entry,
                             status = status,
+                            unloading = unloading,
                             onLoad = { loadReadyEntry(entry) },
                             onUnload = { unloadActive() },
                             onDelete = { pendingDelete = entry },
@@ -1624,6 +1674,7 @@ private fun ActiveModelCard(
     serverError: LocalLlmError?,
     onUnload: () -> Unit,
     onReload: () -> Unit,
+    unloading: Boolean = false,
     canReload: Boolean,
     onToggleServerSettings: () -> Unit,
     onPortChange: (String) -> Unit,
@@ -1650,8 +1701,8 @@ private fun ActiveModelCard(
     val hasBackendDetails = !status.systemInfo.isNullOrBlank() ||
         !status.backendReason.isNullOrBlank() ||
         !status.backendNote.isNullOrBlank()
-    val backendText = status.backend?.takeIf { it.isNotBlank() } ?: "CPU"
-    val backendReason = status.resolvedBackendReason()?.takeIf { it.isNotBlank() }
+    // One crisp line only; verbose reason/note/system info live in BackendDetailsDialog.
+    val backendLine = status.activeModelBackendLine(hasBackendDetails)
     val rssText = stringResource(
         R.string.local_models_telemetry_rss,
         PreflightGuard.formatRssLabel(status.rssMb),
@@ -1678,9 +1729,8 @@ private fun ActiveModelCard(
         null
     }
     val telemetryText = listOfNotNull(
-        backendText,
         if (status.contextSize > 0) "ctx ${status.contextSize}" else null,
-        rssText,
+        if (backendLine.contains("RSS ")) null else rssText,
         prefillText,
         decodeText,
         if (status.moeStreaming) stringResource(R.string.local_models_telemetry_moe) else null,
@@ -1730,28 +1780,18 @@ private fun ActiveModelCard(
             }
             Spacer(Modifier.height(2.dp))
             Text(
-                text = telemetryText,
+                text = backendLine,
                 style = MaterialTheme.typography.labelSmall.copy(fontFamily = Mono, fontSize = 10.sp),
                 color = Palette.Accent,
-                maxLines = 2,
+                maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-            backendReason?.let { reason ->
+            if (telemetryText.isNotBlank()) {
                 Spacer(Modifier.height(1.dp))
                 Text(
-                    text = stringResource(R.string.local_models_backend_reason, reason),
-                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                    text = telemetryText,
+                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = Mono, fontSize = 10.sp),
                     color = Palette.TextDim,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-            status.backendNote?.takeIf { it.isNotBlank() }?.let { note ->
-                Spacer(Modifier.height(1.dp))
-                Text(
-                    text = note,
-                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                    color = Palette.TextFaint,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -1770,7 +1810,7 @@ private fun ActiveModelCard(
                 )
                 if (status.phase == "error" || status.phase == "stopped") {
                     BigActionButton(
-                        label = stringResource(R.string.local_models_reload_last),
+                        label = stringResource(R.string.local_models_load),
                         enabled = canReload,
                         primary = false,
                         height = 32.dp,
@@ -1804,9 +1844,17 @@ private fun ActiveModelCard(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
-                if (failed) {
+                if (unloading) {
                     BigActionButton(
-                        label = stringResource(R.string.local_models_reload_last),
+                        label = stringResource(R.string.local_models_unloading_action),
+                        enabled = false,
+                        primary = false,
+                        height = 30.dp,
+                        onClick = {},
+                    )
+                } else if (failed) {
+                    BigActionButton(
+                        label = stringResource(R.string.local_models_load),
                         enabled = canReload,
                         primary = false,
                         height = 30.dp,
@@ -1918,11 +1966,16 @@ private fun BackendDetailsDialog(
 ) {
     val context = LocalContext.current
     val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-    var copied by remember(status.backendReason, status.systemInfo) { mutableStateOf(false) }
-    val detailText = remember(status.backend, status.backendReason, status.backendNote, status.systemInfo) {
+    val reason = status.resolvedBackendReason()?.takeIf { it.isNotBlank() }
+    var copied by remember(reason, status.systemInfo) { mutableStateOf(false) }
+    val detailText = remember(status.backend, reason, status.backendNote, status.systemInfo) {
         buildString {
-            append("Backend: ").append(status.backend?.takeIf { it.isNotBlank() } ?: "CPU")
-            status.backendReason?.takeIf { it.isNotBlank() }?.let {
+            append("Backend: ").append(
+                status.backend?.takeIf { it.isNotBlank() }?.let {
+                    if (it.equals("CPU", ignoreCase = true)) "CPU (SIMD)" else it
+                } ?: "CPU (SIMD)",
+            )
+            reason?.let {
                 append("\nBackend reason:\n").append(it)
             }
             status.backendNote?.takeIf { it.isNotBlank() }?.let {
@@ -2167,6 +2220,7 @@ private fun ImportModelCard(
 private fun ImportedModelCard(
     entry: LocalModelEntry,
     status: EngineStatus,
+    unloading: Boolean = false,
     onLoad: () -> Unit,
     onUnload: () -> Unit,
     onDelete: () -> Unit,
@@ -2257,16 +2311,22 @@ private fun ImportedModelCard(
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             if (entry.exists()) {
-                if (loaded) {
-                    BigActionButton(
+                when {
+                    unloading -> BigActionButton(
+                        label = stringResource(R.string.local_models_unloading_action),
+                        enabled = false,
+                        primary = true,
+                        height = 32.dp,
+                        onClick = {},
+                    )
+                    loaded -> BigActionButton(
                         label = stringResource(R.string.local_models_unload),
                         enabled = true,
                         primary = true,
                         height = 32.dp,
                         onClick = onUnload,
                     )
-                } else {
-                    BigActionButton(
+                    else -> BigActionButton(
                         label = if (loading) {
                             stringResource(R.string.local_models_phase_loading)
                         } else {
@@ -2333,6 +2393,7 @@ private fun FamilyModelCard(
     downloadError: (LocalModelCatalogEntry, LocalModelVariant) -> LocalLlmError?,
     onDownload: (LocalModelCatalogEntry, LocalModelVariant, Boolean) -> Unit,
     onLoad: (LocalModelEntry, LocalModelCatalogEntry, Boolean, Int, BackendPreference, String, Int, Boolean, Boolean, Int, Boolean) -> Unit,
+    unloading: Boolean = false,
     onUnload: () -> Unit,
     onDelete: (LocalModelEntry) -> Unit,
 ) {
@@ -2373,7 +2434,7 @@ private fun FamilyModelCard(
     var moeCacheMib by rememberSaveable(group.key) { mutableStateOf(512) }
     var precision by rememberSaveable(group.key) { mutableStateOf("low") }
     var tuneExpanded by rememberSaveable(group.key) { mutableStateOf(false) }
-    var thinkingMode by rememberSaveable(group.key) { mutableStateOf(true) }
+    var thinkingMode by rememberSaveable(group.key) { mutableStateOf(false) }
     val supportsThinking = remember(card.id, card.name, card.family, group.family, group.key) {
         OpenAiProtocol.supportsThinkingMode(card.id, card.name, card.family, group.family, group.key)
     }
@@ -2723,6 +2784,15 @@ private fun FamilyModelCard(
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             when {
+                unloading -> {
+                    BigActionButton(
+                        label = stringResource(R.string.local_models_unloading_action),
+                        enabled = false,
+                        primary = true,
+                        height = 34.dp,
+                        onClick = {},
+                    )
+                }
                 loaded -> {
                     BigActionButton(
                         label = stringResource(R.string.local_models_unload),
@@ -2781,7 +2851,7 @@ private fun FamilyModelCard(
                                 moeStreaming,
                                 isMoe,
                                 if (isMoe) moeCacheMib else 0,
-                                if (supportsThinking) thinkingMode else true,
+                                if (supportsThinking) thinkingMode else false,
                             )
                         },
                     )

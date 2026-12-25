@@ -74,6 +74,23 @@ class LocalLlmService : Service() {
     @Volatile
     private var foregroundStarted: Boolean = false
 
+    /** True from an explicit manual Unload/Stop until a fresh load supersedes it. */
+    @Volatile
+    private var userRequestedUnload: Boolean = false
+
+    @Volatile
+    private var unloadRequested: Boolean = false
+
+    @Volatile
+    private var nativeReleased: Boolean = false
+
+    @Volatile
+    private var manualUnloadComplete: Boolean = false
+
+    private var runtimeStarted: Boolean = false
+
+    private val statusWriteLock = Any()
+
     private val openAiHandler: LocalOpenAiHandler by lazy {
         LocalOpenAiHandler(
             statusProvider = { currentStatus() },
@@ -88,8 +105,10 @@ class LocalLlmService : Service() {
                 (engineManager.currentConfig ?: pendingConfig)?.contextSize ?: 512
             },
             defaultThinkingMode = {
-                (engineManager.currentConfig ?: pendingConfig)?.thinkingMode ?: true
+                (engineManager.currentConfig ?: pendingConfig)?.thinkingMode ?: false
             },
+            // Schedule teardown asynchronously after the loopback response has closed its socket.
+            onUnloadRequest = { scope.launch { handleUnload(stopAfter = true) } },
         )
     }
 
@@ -102,29 +121,52 @@ class LocalLlmService : Service() {
         Notifier.cancelLocalModelStopped(this)
         engineManager = LocalEngineManager(this)
         serverConfig = LocalModelStore.readServerConfig(this)
-        applyServerConfig(serverConfig)
+    }
+
+    private fun ensureRuntimeStarted() {
+        exitWhenIdle = false
         LocalModelStore.writeActiveMarker(this, android.os.Process.myPid().toLong())
         enterForeground()
-        publishStatusNow()
+        if (!runtimeStarted) {
+            runtimeStarted = true
+            applyServerConfig(serverConfig)
+        }
+        startRefreshLoop()
+    }
+
+    private fun startRefreshLoop() {
+        if (refreshJob?.isActive == true) return
         refreshJob = scope.launch {
             var lastNotificationKey = ""
             while (isActive) {
                 runCatching {
-                    if (phase == "loaded") {
+                    if (!exitWhenIdle && !userRequestedUnload && !unloadRequested && phase == "loaded") {
+                        // The main process may have written the optimistic manual-unload snapshot
+                        // before/besides the IPC intent. Honor it here so the status/UI can never
+                        // snap back to Running while the service is tearing down.
+                        val stored = runCatching {
+                            LocalModelStore.readStatusRaw(this@LocalLlmService)
+                        }.getOrNull()
+                        if (stored?.userRequestedUnload == true) {
+                            handleUnload(stopAfter = true)
+                        }
+                    }
+                    if (!isActive || destroyed) return@launch
+                    if (phase == "loaded" && !userRequestedUnload && !unloadRequested) {
                         val stats = runCatching { engineManager.memoryStats() }.getOrNull()
                         if (stats != null && phase == "loaded") cachedStats = stats
-                    } else {
+                    } else if (phase != "unloading") {
                         cachedStats = null
                     }
                     val status = currentStatus()
-                    LocalModelStore.writeStatus(this@LocalLlmService, status)
+                    persistStatus(status)
                     if (LocalLifecycleRules.shouldCancelStoppedNotification(status.phase)) {
                         Notifier.cancelLocalModelStopped(this@LocalLlmService)
                     }
                     val notifKey = "${status.phase}|${status.modelId}|${status.backend}|${status.error}|" +
                         "${status.serverError}|${status.rssMb.toInt() / 4}|${status.tokensPerSec.toInt()}|" +
-                        "${status.availableRamMb}|${status.backendReason}"
-                    if (notifKey != lastNotificationKey) {
+                        "${status.availableRamMb}|${status.backendReason}|${status.userRequestedUnload}"
+                    if (notifKey != lastNotificationKey && !(status.userRequestedUnload && status.phase == "stopped")) {
                         lastNotificationKey = notifKey
                         postNotification(status)
                     }
@@ -135,15 +177,22 @@ class LocalLlmService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        enterForeground()
-        LocalModelStore.writeActiveMarker(this, android.os.Process.myPid().toLong())
-        when (intent?.action) {
+        val action = intent?.action
+        // Manual Unload/Stop must never re-enter foreground or recreate the active marker: it
+        // frees native memory, strips foreground/notifications and stops the isolated process.
+        if (action == ACTION_UNLOAD || action == ACTION_STOP) {
+            handleUnload(stopAfter = true)
+            return START_NOT_STICKY
+        }
+        ensureRuntimeStarted()
+        when (action) {
             ACTION_LOAD -> {
                 val raw = intent.getStringExtra(EXTRA_LOAD_CONFIG)
                 val config = runCatching { LoadConfig.fromJson(JSONObject(raw ?: "")) }.getOrNull()
                 if (config == null) {
                     pendingConfig = null
                     lastError = LocalLlmErrors.friendly(getString(R.string.local_models_invalid_config))
+                    userRequestedUnload = false
                     phase = "error"
                     publishStatusNow()
                 } else {
@@ -161,8 +210,6 @@ class LocalLlmService : Service() {
                 }
             }
             ACTION_LOAD_LAST, ACTION_RELOAD -> handleReload()
-            ACTION_UNLOAD -> handleUnload(stopAfter = false)
-            ACTION_STOP -> handleUnload(stopAfter = true)
             else -> publishStatusNow()
         }
         return START_NOT_STICKY
@@ -174,25 +221,39 @@ class LocalLlmService : Service() {
         refreshJob = null
         operationToken++
         runCatching { engineManager.cancelGeneration() }
-        runCatching { httpServer?.stop() }
-        httpServer = null
-        boundServerPort = 0
-        phase = "stopped"
-        pendingConfig = engineManager.currentConfig
-        runCatching { LocalModelStore.writeStatus(this, currentStatus()) }
+        stopHttpServer()
+        if (!userRequestedUnload) {
+            phase = "stopped"
+            pendingConfig = engineManager.currentConfig
+            persistStatus(currentStatus())
+        }
         LocalModelStore.clearActiveMarker(this)
         runCatching { ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE) }
-        runCatching { NotificationManagerCompat.from(this).cancel(Notifier.LOCAL_MODELS_ID) }
-        // Release native memory off the main thread so onDestroy never blocks the service.
-        val manager = engineManager
-        Thread({
-            runCatching { runBlocking { manager.unload() } }
-        }, "local-llm-shutdown").apply {
-            isDaemon = true
-            start()
+        foregroundStarted = false
+        runCatching { Notifier.cancelAllLocalModels(this) }
+        if (!nativeReleased) {
+            // Release native memory off the main thread so onDestroy never blocks the service.
+            val manager = engineManager
+            Thread({
+                runCatching { runBlocking { manager.unload() } }
+            }, "local-llm-shutdown").apply {
+                isDaemon = true
+                start()
+            }
         }
+        val scheduleExit = userRequestedUnload && exitWhenIdle
         scope.cancel()
         super.onDestroy()
+        if (scheduleExit) {
+            // Cleanly exit the isolated :local_llm process once teardown and status flush complete.
+            Thread({
+                runCatching { Thread.sleep(120) }
+                if (exitWhenIdle) runCatching { android.os.Process.killProcess(android.os.Process.myPid()) }
+            }, "local-llm-exit").apply {
+                isDaemon = false
+                start()
+            }
+        }
     }
 
     private fun enterForeground() {
@@ -210,12 +271,18 @@ class LocalLlmService : Service() {
 
     private fun handleLoad(config: LoadConfig) {
         val token = ++operationToken
+        unloadRequested = false
+        userRequestedUnload = false
+        nativeReleased = false
+        synchronized(statusWriteLock) { manualUnloadComplete = false }
+        exitWhenIdle = false
         pendingConfig = config
         lastError = null
         cachedStats = null
         phase = "loading"
         // A new load/reload immediately supersedes any stale "Local model stopped" alert.
         Notifier.cancelLocalModelStopped(this)
+        startRefreshLoop()
         publishStatusNow()
         scope.launch {
             opMutex.withLock {
@@ -271,38 +338,76 @@ class LocalLlmService : Service() {
         handleLoad(saved)
     }
 
-    private fun handleUnload(stopAfter: Boolean) {
+    /**
+     * Manual Unload/Stop: cancels any active generation, frees the native model under the engine
+     * lock, reports `/health` stopped with `user_requested_unload=true`, stops the HTTP server,
+     * removes the foreground notification + recovery alert and exits the isolated process.
+     */
+    private fun handleUnload(stopAfter: Boolean = true) {
+        // IPC and loopback fallback may both deliver the same manual Unload; once teardown has
+        // completed, a duplicate call must not re-enter it. A fresh load resets this under the
+        // same lock in handleLoad().
+        if (synchronized(statusWriteLock) { manualUnloadComplete }) return
         val token = ++operationToken
-        phase = "unloading"
+        unloadRequested = true
+        userRequestedUnload = true
+        // Report Stopped immediately (not a transitional phase): ACTIVE MODEL and /health must
+        // flip to loaded=false/phase=stopped at once while native teardown finishes under lock.
+        phase = "stopped"
+        lastError = null
         publishStatusNow()
         scope.launch {
+            var unloadError: LocalLlmError? = null
             opMutex.withLock {
                 if (token != operationToken) return@withLock
+                // Cancel in-flight generation first so native_decode never races model free.
                 runCatching { engineManager.cancelGeneration() }
-                var unloadError: LocalLlmError? = null
                 runCatching { engineManager.unload() }.onFailure {
                     unloadError = LocalLlmErrors.fromThrowable(
                         it,
                         getString(R.string.local_models_unload_summary),
                     )
-                    lastError = unloadError
                 }
-                cachedStats = null
-                pendingConfig = null
                 if (token == operationToken) {
+                    // A superseding Load may have arrived while native memory was being freed;
+                    // never clear its pending config or mark its model as already released.
+                    nativeReleased = true
+                    cachedStats = null
+                    pendingConfig = null
                     if (unloadError == null) {
                         lastError = null
-                        phase = if (stopAfter) "stopped" else "idle"
+                        phase = "stopped"
                     } else {
+                        lastError = unloadError
                         phase = "error"
                     }
-                    Notifier.cancelLocalModelStopped(this@LocalLlmService)
-                    publishStatusNow()
                 }
             }
-            if (stopAfter && token == operationToken) {
-                stopSelf()
+            if (token != operationToken) return@launch
+            refreshJob?.cancel()
+            refreshJob = null
+            val finalStatus = if (unloadError == null) {
+                currentStatus().asManualUnloadStopped()
+            } else {
+                currentStatus().copy(
+                    phase = "error",
+                    userRequestedUnload = true,
+                    updatedAt = System.currentTimeMillis(),
+                )
             }
+            synchronized(statusWriteLock) {
+                manualUnloadComplete = true
+                runCatching { LocalModelStore.writeStatus(this@LocalLlmService, finalStatus) }
+            }
+            stopHttpServer()
+            runCatching { Notifier.cancelAllLocalModels(this@LocalLlmService) }
+            runCatching {
+                ServiceCompat.stopForeground(this@LocalLlmService, ServiceCompat.STOP_FOREGROUND_REMOVE)
+            }
+            foregroundStarted = false
+            LocalModelStore.clearActiveMarker(this@LocalLlmService)
+            exitWhenIdle = true
+            if (stopAfter) stopSelf()
         }
     }
 
@@ -355,20 +460,42 @@ class LocalLlmService : Service() {
 
     private fun isActiveService(): Boolean = !destroyed
 
+    @Synchronized
+    private fun stopHttpServer() {
+        runCatching { httpServer?.stop() }
+        httpServer = null
+        boundServerPort = 0
+    }
+
+    private fun persistStatus(status: EngineStatus) {
+        synchronized(statusWriteLock) {
+            if (manualUnloadComplete && !(status.userRequestedUnload && status.phase == "stopped")) {
+                return
+            }
+            runCatching { LocalModelStore.writeStatus(this, status) }
+        }
+    }
+
     private fun publishStatusNow() {
         if (LocalLifecycleRules.shouldCancelStoppedNotification(phase)) {
             Notifier.cancelLocalModelStopped(this)
         }
         val status = currentStatus()
-        runCatching { LocalModelStore.writeStatus(this, status) }
-        if (foregroundStarted) postNotification(status)
+        persistStatus(status)
+        if (foregroundStarted && !(status.userRequestedUnload && status.phase == "stopped")) {
+            postNotification(status)
+        }
     }
 
     /** Builds status from cached IO-thread stats; never touches native engines on main/Binder. */
     private fun currentStatus(): EngineStatus {
         val config = engineManager.currentConfig ?: pendingConfig
         val stats = if (phase == "loaded") cachedStats else null
-        val rss = stats?.rssMb?.takeIf { it > 0.0 } ?: PreflightGuard.currentRssMb()
+        val rss = if (userRequestedUnload && phase == "stopped") {
+            0.0
+        } else {
+            stats?.rssMb?.takeIf { it > 0.0 } ?: PreflightGuard.currentRssMb()
+        }
         val availableRam = stats?.availableRamMb ?: PreflightGuard.availableRamMb()
         val backendLabel = stats?.backendLabel?.takeIf { it.isNotBlank() }
             ?: config?.let { describeBackend(it) }
@@ -381,7 +508,7 @@ class LocalLlmService : Service() {
                 note = backendNote,
                 requested = config?.backend,
             )
-        return EngineStatus(
+        val status = EngineStatus(
             phase = phase,
             engine = config?.engine?.apiLabel,
             modelId = config?.modelId,
@@ -407,34 +534,43 @@ class LocalLlmService : Service() {
             errorDetails = lastError?.details?.takeIf { it.isNotBlank() },
             serverError = serverError?.message,
             serverErrorDetails = serverError?.details?.takeIf { it.isNotBlank() },
+            userRequestedUnload = userRequestedUnload,
             updatedAt = System.currentTimeMillis(),
         )
+        return if (userRequestedUnload && phase == "stopped") {
+            status.asManualUnloadStopped(status.updatedAt)
+        } else {
+            status
+        }
     }
 
     private fun describeBackend(config: LoadConfig): String = when (config.engine) {
         EngineKind.LLAMA_CPP -> when (config.backend) {
-            BackendPreference.AUTO -> "Auto (OpenCL, CPU fallback)"
-            BackendPreference.CPU -> "CPU"
-            BackendPreference.GPU -> "OpenCL"
-            BackendPreference.HYBRID -> "GPU + CPU Hybrid"
-            BackendPreference.NPU -> "CPU (NPU only on LiteRT-LM)"
+            BackendPreference.AUTO,
+            BackendPreference.GPU,
+            BackendPreference.HYBRID,
+            -> "GPU (OpenCL)"
+            BackendPreference.CPU,
+            BackendPreference.NPU,
+            -> "CPU (SIMD)"
         }
         EngineKind.LITERT_LM -> when (config.backend) {
-            BackendPreference.AUTO -> "Auto (LiteRT CPU)"
-            BackendPreference.CPU -> "CPU"
+            BackendPreference.AUTO -> "CPU (SIMD)"
+            BackendPreference.CPU -> "CPU (SIMD)"
             BackendPreference.GPU -> "LiteRT GPU"
             BackendPreference.HYBRID -> "LiteRT GPU"
             BackendPreference.NPU -> "LiteRT NPU"
         }
         EngineKind.MNN -> when (config.backend) {
             BackendPreference.GPU, BackendPreference.HYBRID -> "MNN OpenCL"
-            else -> "CPU"
+            else -> "CPU (SIMD)"
         }
     }
 
     private fun describeBackendNote(config: LoadConfig): String? = when (config.engine) {
         EngineKind.LLAMA_CPP -> when (config.backend) {
-            BackendPreference.AUTO -> "Uses Adreno OpenCL when available, otherwise CPU fallback"
+            BackendPreference.AUTO ->
+                "Uses Adreno OpenCL when available, otherwise CPU (SIMD) fallback"
             BackendPreference.NPU -> NpuRuntime.explanation(false, EngineKind.LLAMA_CPP)
             else -> null
         }
@@ -578,5 +714,9 @@ class LocalLlmService : Service() {
         const val ACTION_RELOAD = "com.termfold.app.action.LOCAL_LLM_RELOAD"
         const val ACTION_UNLOAD = "com.termfold.app.action.LOCAL_LLM_UNLOAD"
         const val ACTION_STOP = "com.termfold.app.action.LOCAL_LLM_STOP"
+
+        /** Guard so a delayed self-exit never kills a newly started load in the same process. */
+        @Volatile
+        private var exitWhenIdle: Boolean = false
     }
 }

@@ -10,6 +10,8 @@ import java.nio.charset.StandardCharsets
 data class LiveHealth(
     val loaded: Boolean = false,
     val phase: String = "idle",
+    /** True when `/health` reports an explicit manual Unload/Stop (never a false LMKD kill). */
+    val userRequestedUnload: Boolean = false,
     val engine: String? = null,
     val modelId: String? = null,
     val modelName: String? = null,
@@ -43,8 +45,10 @@ object LocalHealthProbe {
         fun optDiagnosticOrNull(key: String): String? =
             if (!json.has(key) || json.isNull(key)) null else json.optString(key).takeIf { it.isNotBlank() }
         return LiveHealth(
-            loaded = json.optBoolean("loaded", false) || phase == "loaded",
+            loaded = !json.optBoolean("user_requested_unload", false) &&
+                (json.optBoolean("loaded", false) || phase == "loaded"),
             phase = phase,
+            userRequestedUnload = json.optBoolean("user_requested_unload", false),
             engine = optStringOrNull("engine"),
             modelId = optStringOrNull("model_id"),
             modelName = optStringOrNull("model"),
@@ -111,7 +115,16 @@ object LocalStatusReconciler {
         now: Long = System.currentTimeMillis(),
     ): EngineStatus {
         if (health == null) return stored
-        val loaded = health.loaded || health.phase == "loaded"
+        // A manual Unload/Stop is sticky: stale `/health` polling must never flip it back to
+        // Running or relabel it as an Android/LMKD kill.
+        if (stored.userRequestedUnload && stored.phase == "stopped") return stored
+        if (health.userRequestedUnload && !health.loaded &&
+            (health.phase == "stopped" || health.phase == "unloading")
+        ) {
+            if (stored.userRequestedUnload && stored.phase == "stopped") return stored
+            return stored.asManualUnloadStopped(now).sanitized()
+        }
+        val loaded = (health.loaded || health.phase == "loaded") && !health.userRequestedUnload
         if (loaded) {
             val updated = stored.copy(
                 phase = "loaded",
@@ -135,13 +148,14 @@ object LocalStatusReconciler {
                 errorDetails = null,
                 serverError = null,
                 serverErrorDetails = null,
+                userRequestedUnload = false,
                 updatedAt = now,
             )
             // Already reconciled and unchanged: keep the stored timestamp so polling does not
             // rewrite status.json every second.
             return if (updated.copy(updatedAt = stored.updatedAt) == stored) stored else updated
         }
-        if (health.phase == "loading") {
+        if (health.phase == "loading" && !health.userRequestedUnload) {
             val updated = stored.copy(
                 phase = "loading",
                 engine = health.engine?.takeIf { it.isNotBlank() } ?: stored.engine,
@@ -152,6 +166,7 @@ object LocalStatusReconciler {
                 errorDetails = null,
                 serverError = null,
                 serverErrorDetails = null,
+                userRequestedUnload = false,
                 updatedAt = now,
             )
             return if (updated.copy(updatedAt = stored.updatedAt) == stored) stored else updated
@@ -164,21 +179,27 @@ object LocalStatusReconciler {
         persist: Boolean = true,
     ): EngineStatus {
         val stored = LocalModelStore.readStatusRaw(context)
+        // Manual unload is terminal until a fresh explicit Load writes a new loading status.
+        if (stored.userRequestedUnload && stored.phase == "stopped") return stored
         val health = LocalHealthProbe.probe(context)
-        val healthy = health != null &&
+        val healthy = health != null && !health.userRequestedUnload &&
             (health.loaded || health.phase == "loaded" || health.phase == "loading")
+        val healthManualStopped = health != null && health.userRequestedUnload &&
+            !health.loaded && (health.phase == "stopped" || health.phase == "unloading")
         val reconciled = when {
             healthy -> reconcile(stored, health)
+            healthManualStopped -> reconcile(stored, health)
             // A stored loaded status whose service process is gone is stopped; never persist
             // that from the UI so the monitor still posts its Reload notification once.
-            stored.phase == "loaded" && !LocalModelStore.isServiceAlive(context) ->
+            stored.phase == "loaded" && !stored.userRequestedUnload &&
+                !LocalModelStore.isServiceAlive(context) ->
                 stored.copy(
                     phase = "stopped",
                     error = LocalModelStore.STOPPED_BY_ANDROID_MESSAGE,
                 ).sanitized()
             else -> stored
         }
-        if (persist && healthy && reconciled != stored) {
+        if (persist && reconciled != stored && (healthy || reconciled.userRequestedUnload)) {
             runCatching { LocalModelStore.writeStatus(context, reconciled) }
         }
         if (LocalLifecycleRules.shouldCancelStoppedNotification(reconciled.phase)) {
@@ -200,7 +221,9 @@ object LocalLifecycleRules {
         markerPresent: Boolean,
         pidAlive: Boolean,
         healthLoaded: Boolean,
+        userRequestedUnload: Boolean = false,
     ): Boolean {
+        if (userRequestedUnload) return false
         if (storedPhase != "loaded") return false
         if (healthLoaded) return false
         return !markerPresent || !pidAlive
@@ -210,5 +233,5 @@ object LocalLifecycleRules {
         phase == "loading" || phase == "loaded"
 
     fun isRunning(status: EngineStatus): Boolean =
-        status.phase == "loaded" || status.isLoaded
+        !status.userRequestedUnload && (status.phase == "loaded" || status.isLoaded)
 }

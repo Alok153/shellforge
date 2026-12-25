@@ -41,7 +41,7 @@ class MnnLlmBackend : LocalEngineBackend {
     private var decodeTokensPerSec: Double = 0.0
 
     @Volatile
-    private var backendLabel: String = "CPU"
+    private var backendLabel: String = "CPU (SIMD)"
 
     @Volatile
     private var backendNote: String? = null
@@ -84,7 +84,7 @@ class MnnLlmBackend : LocalEngineBackend {
                 decodeTokensPerSec = 0.0
                 val usingOpenCl = effective.backend == BackendPreference.GPU ||
                     effective.backend == BackendPreference.HYBRID
-                backendLabel = if (usingOpenCl) "MNN OpenCL" else "CPU"
+                backendLabel = if (usingOpenCl) "MNN OpenCL" else "CPU (SIMD)"
                 backendNote = when {
                     wantsOpenCl && openCl?.openClAvailable != true ->
                         (openCl?.note ?: "OpenCL runtime unavailable") + "; CPU fallback"
@@ -110,7 +110,7 @@ class MnnLlmBackend : LocalEngineBackend {
             tokensPerSec = 0.0
             prefillTokensPerSec = 0.0
             decodeTokensPerSec = 0.0
-            backendLabel = "CPU"
+            backendLabel = "CPU (SIMD)"
             backendNote = null
         }
     }

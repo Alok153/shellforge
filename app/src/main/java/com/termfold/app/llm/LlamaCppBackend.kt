@@ -66,7 +66,7 @@ class LlamaCppBackend(
     private var decodeTokensPerSec: Double = 0.0
 
     @Volatile
-    private var backendLabel: String = "CPU"
+    private var backendLabel: String = "CPU (SIMD)"
 
     @Volatile
     private var backendNote: String = ""
@@ -114,8 +114,9 @@ class LlamaCppBackend(
                 )
             }
             if (h == 0L) throw IllegalStateException("llama.cpp returned an empty model handle")
-            val label = runCatching { LlamaBridge.nativeBackendLabel(h) }.getOrDefault("CPU")
-                .ifBlank { "CPU" }
+            val label = runCatching { LlamaBridge.nativeBackendLabel(h) }.getOrDefault("CPU (SIMD)")
+                .ifBlank { "CPU (SIMD)" }
+                .let { if (it.equals("CPU", ignoreCase = true)) "CPU (SIMD)" else it }
             val note = runCatching { LlamaBridge.nativeBackendNote(h) }.getOrDefault("")
             val gpuLayers = runCatching { LlamaBridge.nativeResolvedGpuLayers(h) }.getOrDefault(0)
             val reason = runCatching { LlamaBridge.nativeBackendReason(h) }.getOrDefault("")
@@ -150,7 +151,7 @@ class LlamaCppBackend(
             tokensPerSec = 0.0
             prefillTokensPerSec = 0.0
             decodeTokensPerSec = 0.0
-            backendLabel = "CPU"
+            backendLabel = "CPU (SIMD)"
             backendNote = ""
             resolvedGpuLayers = 0
             backendReason = ""
@@ -175,7 +176,7 @@ class LlamaCppBackend(
         val roles = adapted.map { it.role }.toTypedArray()
         val contents = adapted.map { it.content }.toTypedArray()
         val templated = LlamaBridge.nativeApplyChatTemplate(h, "", roles, contents, true)
-        val enableThinking = request.enableThinking ?: loaded?.thinkingMode ?: true
+        val enableThinking = request.enableThinking ?: loaded?.thinkingMode ?: false
         val prompt = OpenAiProtocol.adaptThinkingPrompt(
             prompt = templated,
             enableThinking = enableThinking,

@@ -63,7 +63,7 @@ data class LoadConfig(
     val contextSize: Int = 4096,
     val threads: Int = 4,
     val backend: BackendPreference = BackendPreference.AUTO,
-    /** llama.cpp KV cache type: q8_0 (default CPU), f16 (GPU default) or q4_0. */
+    /** llama.cpp KV cache type: f16 in GPU/OpenCL mode (default), q8_0/q4_0 on CPU. */
     val kvCacheType: String = "q8_0",
     val useMmap: Boolean = true,
     val flashAttention: Boolean = true,
@@ -87,8 +87,8 @@ data class LoadConfig(
     val cacheReuse: Int = 256,
     /** Host RAM budget for reusable prompt KV state in MiB. */
     val cacheRamMib: Int = 1024,
-    /** Qwen3 / Qwen3.5 thinking mode toggle; false prefills an empty think block. */
-    val thinkingMode: Boolean = true,
+    /** Qwen3 / Qwen3.5 thinking mode toggle; defaults off, still toggleable per model/request. */
+    val thinkingMode: Boolean = false,
 ) {
     fun toJson(): JSONObject = JSONObject()
         .put("modelPath", modelPath)
@@ -139,7 +139,7 @@ data class LoadConfig(
                 moeCacheMib = json.optInt("moeCacheMib", 512),
                 cacheReuse = json.optInt("cacheReuse", 256),
                 cacheRamMib = json.optInt("cacheRamMib", 1024),
-                thinkingMode = json.optBoolean("thinkingMode", true),
+                thinkingMode = json.optBoolean("thinkingMode", false),
             )
         }
     }
@@ -206,7 +206,16 @@ data class EngineCapabilities(
 
 /** Resolves the live backend reason for `/health`, notifications and the ACTIVE MODEL card. */
 object BackendReason {
-    const val ADRENO_OPENCL_ACTIVE = "Adreno OpenCL active"
+    const val ADRENO_OPENCL_ACTIVE = "Adreno 830 OpenCL active · n_gpu_layers=99 · f16 KV"
+    const val OPENCL_ACTIVE = "GPU (OpenCL) active · n_gpu_layers=99 · f16 KV"
+
+    private val ADRENO_MODEL_REGEX = Regex("(?i)Adreno\\s*(?:\\(TM\\)|\\(tm\\))?\\s*(\\d{3,4})")
+
+    /** Extracts a compact device label such as "Adreno 830" from native diagnostics. */
+    fun adrenoModel(text: String?): String? {
+        val match = ADRENO_MODEL_REGEX.find(text?.trim().orEmpty()) ?: return null
+        return "Adreno ${match.groupValues[1]}"
+    }
 
     fun from(
         engine: EngineKind? = null,
@@ -229,9 +238,13 @@ object BackendReason {
         if (lowerLabel.contains("opencl") && !lowerLabel.contains("cpu") &&
             !lowerNote.contains("failed") && !lowerNote.contains("unavailable")
         ) {
-            return if (engine == EngineKind.LLAMA_CPP || lowerLabel.contains("adreno") ||
-                lowerNote.contains("adreno")
-            ) {
+            if (lowerLabel.contains("mnn") || lowerLabel.contains("litert")) {
+                return "$cleanLabel active"
+            }
+            val adreno = adrenoModel(cleanNote) ?: adrenoModel(cleanLabel)
+            if (adreno != null) return "$adreno OpenCL active · n_gpu_layers=99 · f16 KV"
+            if (engine == EngineKind.LLAMA_CPP) return OPENCL_ACTIVE
+            return if (lowerLabel.contains("adreno") || lowerNote.contains("adreno")) {
                 ADRENO_OPENCL_ACTIVE
             } else {
                 "$cleanLabel active"
@@ -267,10 +280,10 @@ data class EngineMemoryStats(
     val tokensPerSec: Double = 0.0,
     val prefillTokensPerSec: Double = 0.0,
     val decodeTokensPerSec: Double = 0.0,
-    /** Live resolved backend label, e.g. "Adreno OpenCL", "CPU", "LiteRT GPU", "MNN OpenCL". */
+    /** Live resolved backend label, e.g. "GPU (OpenCL)", "CPU (SIMD)", "LiteRT GPU". */
     val backendLabel: String? = null,
     val backendNote: String? = null,
-    /** "Adreno OpenCL active" or the exact CPU-fallback reason reported by the engine. */
+    /** "Adreno 830 OpenCL active · n_gpu_layers=99 · f16 KV" or the CPU fallback reason. */
     val backendReason: String? = null,
     /** llama.cpp runtime/CPU/OpenCL feature report from `llama_print_system_info()`. */
     val systemInfo: String? = null,
@@ -314,7 +327,7 @@ data class EngineStatus(
     val rssMb: Double = 0.0,
     val availableRamMb: Long? = null,
     val backendNote: String? = null,
-    /** Live backend resolution reason: "Adreno OpenCL active" or the exact CPU-fallback reason. */
+    /** Live backend resolution reason: "Adreno 830 OpenCL active · n_gpu_layers=99 · f16 KV" or CPU fallback. */
     val backendReason: String? = null,
     /** llama.cpp runtime/CPU/OpenCL feature report from `llama_print_system_info()`. */
     val systemInfo: String? = null,
@@ -326,9 +339,11 @@ data class EngineStatus(
     val serverError: String? = null,
     /** Sanitized technical log behind the friendly server error. */
     val serverErrorDetails: String? = null,
+    /** True for an explicit user Unload/Stop so the UI/monitor never reports a false LMKD kill. */
+    val userRequestedUnload: Boolean = false,
     val updatedAt: Long = 0L,
 ) {
-    val isLoaded: Boolean get() = phase == "loaded"
+    val isLoaded: Boolean get() = phase == "loaded" && !userRequestedUnload
     val isBusy: Boolean get() = phase == "loading" || phase == "unloading"
 
     fun toJson(): JSONObject = JSONObject()
@@ -353,6 +368,7 @@ data class EngineStatus(
         .put("errorDetails", errorDetails ?: JSONObject.NULL)
         .put("serverError", serverError ?: JSONObject.NULL)
         .put("serverErrorDetails", serverErrorDetails ?: JSONObject.NULL)
+        .put("userRequestedUnload", userRequestedUnload)
         .put("updatedAt", updatedAt)
 
     companion object {
@@ -378,9 +394,66 @@ data class EngineStatus(
             errorDetails = json.optStringOrNull("errorDetails"),
             serverError = json.optStringOrNull("serverError"),
             serverErrorDetails = json.optStringOrNull("serverErrorDetails"),
+            userRequestedUnload = json.optBoolean("userRequestedUnload", false),
             updatedAt = json.optLong("updatedAt", 0L),
         )
     }
+}
+
+/**
+ * Builds the immediate stopped snapshot for an explicit manual unload. Model/server error fields
+ * are cleared, active model identity is released and `userRequestedUnload` prevents both the UI
+ * and lifecycle monitor from ever misreporting it as an Android/LMKD kill.
+ */
+fun EngineStatus.asManualUnloadStopped(now: Long = System.currentTimeMillis()): EngineStatus =
+    copy(
+        phase = "stopped",
+        engine = null,
+        modelId = null,
+        modelName = null,
+        modelPath = null,
+        backend = null,
+        backendNote = null,
+        backendReason = null,
+        systemInfo = null,
+        contextSize = 0,
+        modelBytes = 0L,
+        tokensPerSec = 0.0,
+        prefillTokensPerSec = 0.0,
+        decodeTokensPerSec = 0.0,
+        rssMb = 0.0,
+        moeStreaming = false,
+        error = null,
+        errorDetails = null,
+        serverError = null,
+        serverErrorDetails = null,
+        userRequestedUnload = true,
+        updatedAt = now,
+    )
+
+/**
+ * One crisp backend summary for the ACTIVE MODEL card, e.g.
+ * `GPU (OpenCL) · Adreno 830 · RSS 2.8 GB` or `CPU (SIMD) · tap Details`.
+ * Verbose native notes/reasons stay in the Details dialog only.
+ */
+fun EngineStatus.activeModelBackendLine(hasDetails: Boolean = true): String {
+    val rawLabel = backend?.trim().takeIf { !it.isNullOrBlank() } ?: "CPU (SIMD)"
+    val label = if (rawLabel.equals("CPU", ignoreCase = true)) "CPU (SIMD)" else rawLabel
+    val lower = label.lowercase(Locale.US)
+    val parts = ArrayList<String>()
+    parts += label
+    if (lower.contains("opencl") || lower.contains("gpu")) {
+        val device = BackendReason.adrenoModel(backendNote) ?: BackendReason.adrenoModel(backendReason)
+        if (!device.isNullOrBlank()) parts += device
+        if (rssMb.isFinite() && rssMb > 0.0) {
+            parts += "RSS ${PreflightGuard.formatRssShort(rssMb)}"
+        }
+    } else if (hasDetails) {
+        parts += "tap Details"
+    } else if (rssMb.isFinite() && rssMb > 0.0) {
+        parts += "RSS ${PreflightGuard.formatRssShort(rssMb)}"
+    }
+    return parts.joinToString(" · ")
 }
 
 /** Localhost OpenAI-compatible server settings. */

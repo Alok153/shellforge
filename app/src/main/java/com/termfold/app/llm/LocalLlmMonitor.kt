@@ -40,47 +40,68 @@ object LocalLlmMonitor {
         val markerMissing = markerPid == null
         val rawStatus = LocalModelStore.readStatusRaw(app)
 
-        // Ask the live loopback /health before changing any loading/loaded/stopped state.
-        val health = if (rawStatus.phase in setOf("loaded", "loading", "stopped", "error")) {
-            LocalHealthProbe.probe(app)
+        // Manual Unload/Stop is terminal: never reconcile it from a stale /health response, never
+        // relabel it as an Android/LMKD kill and never re-post a recovery notification.
+        val manualStopped = rawStatus.userRequestedUnload &&
+            rawStatus.phase in setOf("stopped", "unloading", "error")
+        if (manualStopped) {
+            if (markerPid != null) LocalModelStore.clearActiveMarker(app)
+            if (rawStatus.phase == "stopped") Notifier.cancelLocalModelStopped(app)
         } else {
-            null
-        }
-        val healthLoaded = health != null && (health.loaded || health.phase == "loaded")
-        val healthLoading = health != null && health.phase == "loading"
+            // Ask the live loopback /health before changing any loading/loaded/stopped state.
+            val health = if (rawStatus.phase in setOf("loaded", "loading", "stopped", "error")) {
+                LocalHealthProbe.probe(app)
+            } else {
+                null
+            }
+            val healthManualStopped = health != null && health.userRequestedUnload &&
+                !health.loaded && (health.phase == "stopped" || health.phase == "unloading")
+            val healthLoaded = health != null && !health.userRequestedUnload &&
+                (health.loaded || health.phase == "loaded")
+            val healthLoading = health != null && !health.userRequestedUnload &&
+                health.phase == "loading"
 
-        if (healthLoaded) {
-            val reconciled = LocalStatusReconciler.reconcile(rawStatus, health)
-            if (reconciled != rawStatus) {
-                runCatching { LocalModelStore.writeStatus(app, reconciled) }
-            }
-            if (LocalLifecycleRules.shouldCancelStoppedNotification(reconciled.phase)) {
+            if (healthManualStopped) {
+                val reconciled = LocalStatusReconciler.reconcile(rawStatus, health)
+                if (reconciled != rawStatus) {
+                    runCatching { LocalModelStore.writeStatus(app, reconciled) }
+                }
+                LocalModelStore.clearActiveMarker(app)
                 Notifier.cancelLocalModelStopped(app)
+            } else if (healthLoaded) {
+                val reconciled = LocalStatusReconciler.reconcile(rawStatus, health)
+                if (reconciled != rawStatus) {
+                    runCatching { LocalModelStore.writeStatus(app, reconciled) }
+                }
+                if (LocalLifecycleRules.shouldCancelStoppedNotification(reconciled.phase)) {
+                    Notifier.cancelLocalModelStopped(app)
+                }
+            } else if (healthLoading) {
+                val reconciled = LocalStatusReconciler.reconcile(rawStatus, health)
+                if (reconciled != rawStatus) {
+                    runCatching { LocalModelStore.writeStatus(app, reconciled) }
+                }
+                Notifier.cancelLocalModelStopped(app)
+            } else if (rawStatus.phase == "loading") {
+                // A multi-GB load may be running while the marker is briefly absent; never mark it
+                // stopped by kill detection while loading.
+                Notifier.cancelLocalModelStopped(app)
+            } else if (rawStatus.phase == "loaded" && (markerDead || markerMissing)) {
+                if (LocalLifecycleRules.shouldMarkStoppedAfterKill(
+                        storedPhase = rawStatus.phase,
+                        markerPresent = markerPid != null,
+                        pidAlive = pidAlive,
+                        healthLoaded = healthLoaded,
+                        userRequestedUnload = rawStatus.userRequestedUnload,
+                    )
+                ) {
+                    // The engine process vanished without onDestroy: LMKD, a native crash or system kill.
+                    LocalModelStore.markStoppedAfterKill(app)
+                    Notifier.notifyLocalModelStopped(app)
+                }
+            } else if (markerDead && rawStatus.phase !in setOf("loaded", "loading")) {
+                LocalModelStore.clearActiveMarker(app)
             }
-        } else if (healthLoading) {
-            val reconciled = LocalStatusReconciler.reconcile(rawStatus, health)
-            if (reconciled != rawStatus) {
-                runCatching { LocalModelStore.writeStatus(app, reconciled) }
-            }
-            Notifier.cancelLocalModelStopped(app)
-        } else if (rawStatus.phase == "loading") {
-            // A multi-GB load may be running while the marker is briefly absent; never mark it
-            // stopped by kill detection while loading.
-            Notifier.cancelLocalModelStopped(app)
-        } else if (rawStatus.phase == "loaded" && (markerDead || markerMissing)) {
-            if (LocalLifecycleRules.shouldMarkStoppedAfterKill(
-                    storedPhase = rawStatus.phase,
-                    markerPresent = markerPid != null,
-                    pidAlive = pidAlive,
-                    healthLoaded = healthLoaded,
-                )
-            ) {
-                // The engine process vanished without onDestroy: LMKD, a native crash or system kill.
-                LocalModelStore.markStoppedAfterKill(app)
-                Notifier.notifyLocalModelStopped(app)
-            }
-        } else if (markerDead && rawStatus.phase !in setOf("loaded", "loading")) {
-            LocalModelStore.clearActiveMarker(app)
         }
 
         if (!LocalModelStore.isWiringEnabled(app)) return ""

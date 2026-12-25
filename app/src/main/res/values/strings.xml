@@ -861,6 +861,8 @@
     <string name="local_models_phase_loading">Loading…</string>
     <string name="local_models_phase_loaded">Loaded</string>
     <string name="local_models_phase_unloading">Unloading…</string>
+    <string name="local_models_unloading_action">Unloading...</string>
+    <string name="local_models_unloaded_ram_freed">Model unloaded · RAM freed</string>
     <string name="local_models_phase_error">Error</string>
     <string name="local_models_phase_stopped">Stopped</string>
     <string name="local_models_no_model_loaded">No model loaded. Download a model family or pick one from Downloaded / Ready.</string>

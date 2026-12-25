@@ -51,11 +51,12 @@ class LocalHttpServerTest {
         ),
         var generated: String = "Hello from local",
         val streamPieces: List<String> = listOf("Hel", "lo from ", "local"),
-        var defaultThinking: Boolean = true,
+        var defaultThinking: Boolean = false,
     ) {
         var generateCalls = 0
         var lastRequest: GenerationRequest? = null
         var generateError: Throwable? = null
+        var onUnload: (() -> Unit)? = null
         val server = LocalHttpServer(0, token) { request, response ->
             LocalOpenAiHandler(
                 statusProvider = { status },
@@ -75,6 +76,7 @@ class LocalHttpServerTest {
                 },
                 nowMillis = { 1_700_000_000_000L },
                 defaultThinkingMode = { defaultThinking },
+                onUnloadRequest = { onUnload?.invoke() },
             ).handle(request, response)
         }
         val port: Int = server.start()
@@ -167,6 +169,8 @@ class LocalHttpServerTest {
             assertEquals("llama.cpp", healthJson.getString("engine"))
             assertEquals("Qwen Local", healthJson.getString("model"))
             assertEquals("qwen-local", healthJson.getString("model_id"))
+            assertEquals(true, healthJson.getBoolean("loaded"))
+            assertFalse(healthJson.getBoolean("user_requested_unload"))
             assertEquals(23.5, healthJson.getDouble("tokens_per_sec"), 0.001)
             assertEquals(1400.0, healthJson.getDouble("rss_mb"), 0.001)
             assertEquals(4096, healthJson.getInt("context_size"))
@@ -508,8 +512,8 @@ class LocalHttpServerTest {
                 engine = "llama.cpp",
                 modelId = "qwen-local-模型",
                 modelName = "Qwen 本地 🚀",
-                backend = "Adreno OpenCL",
-                backendReason = "Adreno OpenCL active",
+                backend = "GPU (OpenCL)",
+                backendReason = BackendReason.ADRENO_OPENCL_ACTIVE,
                 backendNote = "Adreno 830",
                 contextSize = 4096,
                 tokensPerSec = 12.5,
@@ -532,7 +536,7 @@ class LocalHttpServerTest {
             val healthJson = health.json()
             assertEquals("Qwen 本地 🚀", healthJson.getString("model"))
             assertEquals("qwen-local-模型", healthJson.getString("model_id"))
-            assertEquals("Adreno OpenCL active", healthJson.getString("backend_reason"))
+            assertEquals(BackendReason.ADRENO_OPENCL_ACTIVE, healthJson.getString("backend_reason"))
             assertEquals(4779.06, healthJson.getDouble("rss_mb"), 0.01)
 
             // GET /v1/models: complete UTF-8 JSON with exact byte length.
@@ -622,7 +626,7 @@ class LocalHttpServerTest {
 
     @Test
     fun `health exposes live OpenCL diagnostics and system info verbatim`() {
-        val activeReason = "Adreno OpenCL active · Adreno (TM) 830 · GGML_OPENCL_ADRENO_XMEM_GEMM=1"
+        val activeReason = "Adreno 830 OpenCL active · n_gpu_layers=99 · f16 KV"
         val systemInfo = "CPU : ARMv8.2 = 1 | OpenCL : Adreno = 1 | "
         val fixture = Fixture(
             status = EngineStatus(
@@ -630,7 +634,7 @@ class LocalHttpServerTest {
                 engine = "llama.cpp",
                 modelId = "qwen3.5-4b",
                 modelName = "Qwen3.5 4B",
-                backend = "Adreno OpenCL",
+                backend = "GPU (OpenCL)",
                 backendNote = "OpenCL GPU: Adreno (TM) 830",
                 backendReason = activeReason,
                 systemInfo = systemInfo,
@@ -681,8 +685,69 @@ class LocalHttpServerTest {
     }
 
     @Test
-    fun `thinking request overrides control defaults and reasoning separation`() {
-        val plan = "<think>Plan: check both modes.</think>\nAnswer: 42"
+    fun `loopback internal unload acknowledges and health reports manual stopped`() {
+        val fixture = Fixture(
+            status = EngineStatus(
+                phase = "loaded",
+                engine = "llama.cpp",
+                modelId = "qwen-local",
+                modelName = "Qwen Local",
+                backend = "GPU (OpenCL)",
+                backendNote = "Adreno 830",
+                backendReason = BackendReason.ADRENO_OPENCL_ACTIVE,
+                contextSize = 4096,
+                modelBytes = 2_740_937_888L,
+                rssMb = 2867.2,
+                error = "stale error",
+            ),
+        )
+        var unloadCalls = 0
+        fixture.onUnload = { unloadCalls++ }
+        try {
+            // GET is rejected with 405 + Allow: POST and does not tear down the engine.
+            val wrongMethod = fixture.request("GET", "/internal/unload")
+            assertEquals(405, wrongMethod.status)
+            assertEquals("POST", wrongMethod.headers["allow"])
+            assertEquals(0, unloadCalls)
+
+            // The loopback fallback works without any bearer token, even when auth is enabled.
+            val reply = fixture.request("POST", "/internal/unload", "{}")
+            assertEquals(200, reply.status)
+            assertByteExactJson(reply)
+            val json = reply.json()
+            assertEquals("ok", json.getString("status"))
+            assertTrue(json.getBoolean("unloading"))
+            assertTrue(json.getBoolean("user_requested_unload"))
+            assertEquals(1, unloadCalls)
+
+            // The service reports loaded=false, phase=stopped and clears model/error fields.
+            fixture.status = fixture.status.asManualUnloadStopped(now = 42L)
+            val health = fixture.request("GET", "/health")
+            assertEquals(200, health.status)
+            val healthJson = health.json()
+            assertFalse(healthJson.getBoolean("loaded"))
+            assertEquals("stopped", healthJson.getString("phase"))
+            assertTrue(healthJson.getBoolean("user_requested_unload"))
+            assertTrue(healthJson.isNull("model"))
+            assertTrue(healthJson.isNull("model_id"))
+            assertTrue(healthJson.isNull("backend"))
+            assertTrue(healthJson.isNull("backend_reason"))
+            assertTrue(healthJson.isNull("error"))
+            assertEquals(0.0, healthJson.getDouble("rss_mb"), 0.001)
+
+            // A reload marks it running again and clears the manual flag.
+            fixture.status = fixture.status.copy(phase = "loaded", userRequestedUnload = false, modelId = "qwen-local")
+            val reloaded = fixture.request("GET", "/health").json()
+            assertTrue(reloaded.getBoolean("loaded"))
+            assertFalse(reloaded.getBoolean("user_requested_unload"))
+        } finally {
+            fixture.close()
+        }
+    }
+
+    @Test
+    fun `thinking defaults off and request overrides control per request`() {
+        val plan = "<" + "think>" + "Plan: check both modes." + "</" + "think>" + "\nAnswer: 42"
         val fixture = Fixture(generated = plan)
         val auth = mapOf("Authorization" to "Bearer secret-token")
         fun ask(extra: JSONObject.() -> Unit): HttpReply {
@@ -696,6 +761,17 @@ class LocalHttpServerTest {
             return fixture.request("POST", "/v1/chat/completions", body.toString(), auth)
         }
         try {
+            // Default Thinking mode is OFF: no request override means enableThinking=false.
+            assertFalse(fixture.defaultThinking)
+            val defaultOff = ask { }
+            assertEquals(200, defaultOff.status)
+            val defaultOffMessage = defaultOff.json().getJSONArray("choices").getJSONObject(0)
+                .getJSONObject("message")
+            assertEquals("Answer: 42", defaultOffMessage.getString("content"))
+            assertFalse(defaultOffMessage.has("reasoning_content"))
+            assertEquals(false, fixture.lastRequest!!.enableThinking)
+
+            // Per-request enable_thinking=true turns reasoning on.
             val on = ask { put("enable_thinking", true) }
             assertEquals(200, on.status)
             val onMessage = on.json().getJSONArray("choices").getJSONObject(0).getJSONObject("message")
@@ -703,12 +779,15 @@ class LocalHttpServerTest {
             assertEquals("Plan: check both modes.", onMessage.getString("reasoning_content"))
             assertEquals(true, fixture.lastRequest!!.enableThinking)
 
+            // Explicit false still wins over a model-level Thinking default.
+            fixture.defaultThinking = true
             val off = ask { put("enable_thinking", false) }
             val offMessage = off.json().getJSONArray("choices").getJSONObject(0).getJSONObject("message")
             assertEquals("Answer: 42", offMessage.getString("content"))
             assertFalse(offMessage.has("reasoning_content"))
             assertEquals(false, fixture.lastRequest!!.enableThinking)
 
+            // chat_template_kwargs also overrides the default.
             val kwargs = ask {
                 put("chat_template_kwargs", JSONObject().put("enable_thinking", false))
             }
@@ -718,13 +797,13 @@ class LocalHttpServerTest {
             assertFalse(kwargsMessage.has("reasoning_content"))
             assertEquals(false, fixture.lastRequest!!.enableThinking)
 
-            fixture.defaultThinking = false
-            val defaulted = ask { }
-            val defaultMessage = defaulted.json().getJSONArray("choices").getJSONObject(0)
+            // Without a request flag, the per-model toggle is honored.
+            val defaultOn = ask { }
+            val defaultOnMessage = defaultOn.json().getJSONArray("choices").getJSONObject(0)
                 .getJSONObject("message")
-            assertEquals("Answer: 42", defaultMessage.getString("content"))
-            assertFalse(defaultMessage.has("reasoning_content"))
-            assertEquals(false, fixture.lastRequest!!.enableThinking)
+            assertEquals("Answer: 42", defaultOnMessage.getString("content"))
+            assertEquals("Plan: check both modes.", defaultOnMessage.getString("reasoning_content"))
+            assertEquals(true, fixture.lastRequest!!.enableThinking)
 
             val overrideOn = ask { put("enable_thinking", true) }
             val overrideMessage = overrideOn.json().getJSONArray("choices").getJSONObject(0)

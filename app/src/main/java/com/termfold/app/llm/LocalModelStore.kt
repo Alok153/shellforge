@@ -92,7 +92,7 @@ data class LocalModelEntry(
         moeCacheMib: Int = 512,
         cacheReuse: Int = 256,
         cacheRamMib: Int = 1024,
-        thinkingMode: Boolean = true,
+        thinkingMode: Boolean = false,
     ): LoadConfig = LoadConfig(
         modelPath = path,
         modelId = id,
@@ -795,6 +795,9 @@ class LocalModelStore(private val context: Context) {
          */
         fun readStatus(context: Context): EngineStatus {
             val raw = readStatusRaw(context)
+            // An explicit manual Unload/Stop must never be relabelled as an Android/LMKD kill or
+            // flipped back to Running by a stale /health response before the service exits.
+            if (raw.userRequestedUnload) return raw
             return when {
                 raw.phase == "loading" -> raw
                 raw.phase == "loaded" && !isServiceAlive(context) -> {
@@ -833,8 +836,27 @@ class LocalModelStore(private val context: Context) {
             writeTextAtomic(statusFile(context), status.toJson().toString())
         }
 
+        /**
+         * Persists the immediate manual-unload snapshot shared by the service and main-process
+         * client: stopped, cleared model/error fields and `userRequestedUnload = true`.
+         */
+        fun writeManualUnloadStopped(
+            context: Context,
+            base: EngineStatus = readStatusRaw(context),
+        ): EngineStatus {
+            val stopped = base.asManualUnloadStopped()
+            writeStatus(context, stopped)
+            clearActiveMarker(context)
+            return stopped
+        }
+
         fun markStoppedAfterKill(context: Context) {
             val raw = readStatusRaw(context)
+            if (raw.userRequestedUnload) {
+                // Manual unload is never an Android/LMKD kill: keep the stopped-by-user state.
+                clearActiveMarker(context)
+                return
+            }
             // Never declare a still-loading model killed; the load thread owns the transition.
             if (raw.phase == "loading") return
             if (raw.phase != "stopped") {
