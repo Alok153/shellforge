@@ -34,6 +34,7 @@ import com.termfold.app.update.UpdateManager.State
 fun UpdatesCard(embedded: Boolean = false) {
     val context = LocalContext.current
     val state by UpdateManager.state.collectAsState()
+    val readyIsStale = (state as? State.Ready)?.let { UpdateManager.isStaleReady(context, it) } == true
 
     LaunchedEffect(Unit) { UpdateManager.checkIfDue(context) }
 
@@ -86,23 +87,31 @@ fun UpdatesCard(embedded: Boolean = false) {
                 }
             }
             is State.Ready -> {
-                Body(stringResource(R.string.update_ready, s.release.version), strong = true)
-                if (s.needsPermission) {
-                    Spacer(Modifier.height(6.dp))
-                    Body(stringResource(R.string.update_allow_install))
+                if (readyIsStale) {
+                    Body(stringResource(R.string.update_latest))
+                } else {
+                    Body(stringResource(R.string.update_ready, s.release.version), strong = true)
+                    if (s.needsPermission) {
+                        Spacer(Modifier.height(6.dp))
+                        Body(stringResource(R.string.update_allow_install))
+                    }
+                    s.installError?.takeIf { it.isNotBlank() }?.let { error ->
+                        Spacer(Modifier.height(6.dp))
+                        Body(error, error = true)
+                    }
+                    Notes(s.release.notes)
                 }
-                s.installError?.takeIf { it.isNotBlank() }?.let { error ->
-                    Spacer(Modifier.height(6.dp))
-                    Body(error, error = true)
-                }
-                Notes(s.release.notes)
             }
         }
 
         val actions = when (val s = state) {
             State.Checking, is State.Downloading -> emptyList()
             is State.Available -> listOf(stringResource(R.string.update_download) to { UpdateManager.download(context) })
-            is State.Ready -> listOf(stringResource(R.string.update_install) to { UpdateManager.install(context) })
+            is State.Ready -> if (readyIsStale) {
+                listOf(stringResource(R.string.update_check) to { UpdateManager.check(context) })
+            } else {
+                listOf(stringResource(R.string.update_install) to { UpdateManager.install(context) })
+            }
             is State.Failed -> listOf(stringResource(R.string.update_check) to { UpdateManager.check(context) })
             else -> listOf(stringResource(R.string.update_check) to { UpdateManager.check(context) })
         }

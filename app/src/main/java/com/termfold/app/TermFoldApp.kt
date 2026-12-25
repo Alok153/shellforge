@@ -22,6 +22,8 @@ class TermFoldApp : Application() {
         com.termfold.app.notify.AppPresence.register(this)
         com.termfold.app.notify.SessionWatcher.start(this)
         com.termfold.app.llm.LocalLlmMonitor.start(this)
+        // Remove cached updates that are not newer than this build before any screen opens.
+        com.termfold.app.update.UpdateManager.cleanStaleOnStartup(this)
         com.termfold.app.shell.TerminalHost.onBellRung = { key, title ->
             com.termfold.app.notify.SessionWatcher.onBell(this, key, title)
         }

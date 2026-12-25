@@ -5,6 +5,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.File
 
 class UpdateManagerTest {
 
@@ -158,5 +159,93 @@ class UpdateManagerTest {
         val callback = source.substringAfter("internal fun explicitCallbackIntent").substringBefore("// The dedicated")
         assertTrue(callback.contains("setPackage(target.packageName)"))
         assertTrue(callback.contains("setClassName(target.packageName, target.receiverClass)"))
+    }
+
+    @Test
+    fun `cached APK with version code at or below installed is deleted and newer cached APK kept`() {
+        val dir = java.nio.file.Files.createTempDirectory("updates").toFile()
+        val installedVersion = "2.9.6"
+        val installedCode = 2906L
+        try {
+            val kept = File(dir, "ShellForge-2.9.7.apk").apply { writeText("newer") }
+            val staleSame = File(dir, "ShellForge-2.9.6.apk").apply { writeText("same") }
+            val staleOld = File(dir, "ShellForge-2.9.4.apk").apply { writeText("old") }
+            val staleHigherNameLowerCode = File(dir, "ShellForge-2.9.8.apk").apply { writeText("bad code") }
+            val stalePart = File(dir, "ShellForge-2.9.7.apk.part").apply { writeText("partial") }
+            val unparsedOld = File(dir, "ShellForge-2.9.3.apk").apply { writeText("no metadata") }
+            val metadata = mapOf(
+                kept.name to UpdateManager.CachedApkVersion("2.9.7", 2907L),
+                staleSame.name to UpdateManager.CachedApkVersion("2.9.6", 2906L),
+                staleOld.name to UpdateManager.CachedApkVersion("2.9.4", 2904L),
+                staleHigherNameLowerCode.name to UpdateManager.CachedApkVersion("2.9.8", 2906L),
+            )
+
+            val removed = UpdateManager.cleanUpdatesDirectory(
+                dir,
+                installedVersion,
+                installedCode,
+            ) { metadata[it.name] }
+
+            assertTrue("stale entries were removed", removed)
+            assertTrue("the newer APK must remain", kept.isFile)
+            listOf(staleSame, staleOld, staleHigherNameLowerCode, stalePart, unparsedOld).forEach {
+                assertFalse("${it.name} must be deleted", it.exists())
+            }
+            assertFalse(
+                "a second cleanup has nothing to remove",
+                UpdateManager.cleanUpdatesDirectory(dir, installedVersion, installedCode) { metadata[it.name] },
+            )
+
+            assertTrue("equal versionCode is stale", UpdateManager.shouldDiscardUpdate("2.9.8", 2906L, installedVersion, installedCode))
+            assertTrue("lower versionCode is stale", UpdateManager.shouldDiscardUpdate("2.9.8", 2905L, installedVersion, installedCode))
+            assertTrue("same version name is stale", UpdateManager.shouldDiscardUpdate("2.9.6", null, installedVersion, installedCode))
+            assertFalse("newer versionCode and name is usable", UpdateManager.shouldDiscardUpdate("2.9.7", 2907L, installedVersion, installedCode))
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `pending update state clears every saved release key and startup purges stale caches`() {
+        assertEquals(
+            setOf(
+                "latest_version",
+                "latest_name",
+                "latest_notes",
+                "latest_url",
+                "latest_sha",
+                "latest_size",
+                "latest_asset_id",
+            ),
+            UpdateManager.PENDING_UPDATE_KEYS.toSet(),
+        )
+        val source = listOf(
+            File("src/main/java/com/termfold/app/update/UpdateManager.kt"),
+            File("app/src/main/java/com/termfold/app/update/UpdateManager.kt"),
+        ).first { it.isFile }.readText()
+        assertTrue(source.contains("PENDING_UPDATE_KEYS.forEach { editor.remove(it) }"))
+        assertTrue(source.contains("if (versionCode != null && versionCode <= installedVersionCode) return true"))
+        assertTrue(source.contains("fun cleanStaleOnStartup(context: Context)"))
+        assertTrue(source.contains("purgeIfStale(context)"))
+        assertTrue(source.contains("if (isStaleRelease(app, ready.release, ready.file))"))
+        assertTrue(source.contains("discardStaleUpdate(app, ready.file)"))
+
+        val app = listOf(
+            File("src/main/java/com/termfold/app/TermFoldApp.kt"),
+            File("app/src/main/java/com/termfold/app/TermFoldApp.kt"),
+        ).first { it.isFile }.readText()
+        assertTrue("app startup cleans stale cached updates", app.contains("UpdateManager.cleanStaleOnStartup(this)"))
+    }
+
+    @Test
+    fun `stale Ready state never offers Install in UpdatesCard`() {
+        val card = listOf(
+            File("src/main/java/com/termfold/app/ui/screens/UpdatesCard.kt"),
+            File("app/src/main/java/com/termfold/app/ui/screens/UpdatesCard.kt"),
+        ).first { it.isFile }.readText()
+        assertTrue(card.contains("UpdateManager.isStaleReady(context, it)"))
+        assertTrue(card.contains("if (readyIsStale)"))
+        assertTrue(card.contains("stringResource(R.string.update_latest)"))
+        assertTrue(card.contains("listOf(stringResource(R.string.update_check)"))
     }
 }

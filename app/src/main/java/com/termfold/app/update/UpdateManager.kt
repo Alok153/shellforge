@@ -59,6 +59,22 @@ object UpdateManager {
     /** How long a result is trusted before the launch-time check asks GitHub again. */
     private const val CHECK_EVERY_MS = 12L * 60 * 60 * 1000
 
+    /** Saved pending-update keys; all are cleared together once a cached update is stale. */
+    internal val PENDING_UPDATE_KEYS = listOf(
+        "latest_version",
+        "latest_name",
+        "latest_notes",
+        "latest_url",
+        "latest_sha",
+        "latest_size",
+        "latest_asset_id",
+    )
+
+    internal data class CachedApkVersion(
+        val versionName: String?,
+        val versionCode: Long?,
+    )
+
     data class Release(
         val version: String,
         val name: String,
@@ -101,26 +117,37 @@ object UpdateManager {
 
     /** Picks up what the last check found, so the dot survives a restart without a network call. */
     private fun restore(context: Context) {
+        purgeIfStale(context)
         if (restored) return
         restored = true
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         val version = prefs.getString("latest_version", null) ?: return
-        if (isNewer(version, BuildConfig.VERSION_NAME)) {
-            _hasUpdate.value = true
-            if (_state.value == State.Idle) {
-                _state.value = State.Available(
-                    Release(
-                        version = version,
-                        name = prefs.getString("latest_name", "ShellForge $version").orEmpty(),
-                        notes = prefs.getString("latest_notes", "").orEmpty(),
-                        url = prefs.getString("latest_url", "").orEmpty(),
-                        sha256 = prefs.getString("latest_sha", null),
-                        size = prefs.getLong("latest_size", 0L),
-                        assetId = prefs.getLong("latest_asset_id", 0L),
-                    )
-                )
-            }
+        if (shouldDiscardUpdate(version, null)) {
+            clearPendingUpdate(context)
+            _hasUpdate.value = false
+            if (_state.value == State.Idle) _state.value = State.UpToDate
+            return
         }
+        _hasUpdate.value = true
+        if (_state.value == State.Idle) {
+            _state.value = State.Available(
+                Release(
+                    version = version,
+                    name = prefs.getString("latest_name", "ShellForge $version").orEmpty(),
+                    notes = prefs.getString("latest_notes", "").orEmpty(),
+                    url = prefs.getString("latest_url", "").orEmpty(),
+                    sha256 = prefs.getString("latest_sha", null),
+                    size = prefs.getLong("latest_size", 0L),
+                    assetId = prefs.getLong("latest_asset_id", 0L),
+                )
+            )
+        }
+    }
+
+    /** App-start cleanup so stale cached updates do not linger before Settings is opened. */
+    fun cleanStaleOnStartup(context: Context) {
+        runCatching { purgeIfStale(context.applicationContext) }
+            .onFailure { Log.w(TAG, "Stale update cleanup failed", it) }
     }
 
     /** Checks at most every [CHECK_EVERY_MS]; for app start and for opening Settings. */
@@ -156,11 +183,17 @@ object UpdateManager {
                         .apply()
                     _hasUpdate.value = true
                     val ready = downloaded(app, release)
-                    _state.value = if (ready != null) State.Ready(release, ready) else State.Available(release)
+                    _state.value = if (ready != null) {
+                        State.Ready(release, ready)
+                    } else if (_state.value == State.UpToDate) {
+                        State.UpToDate
+                    } else {
+                        State.Available(release)
+                    }
                 } else {
-                    prefs.edit().remove("latest_version").apply()
-                    _hasUpdate.value = false
+                    clearPendingUpdate(app)
                     cleanUp(app)
+                    _hasUpdate.value = false
                     _state.value = State.UpToDate
                 }
             } catch (error: Exception) {
@@ -175,14 +208,30 @@ object UpdateManager {
         val app = context.applicationContext
         val current = _state.value
         val release = (current as? State.Available)?.release ?: (current as? State.Failed)?.let { latestKnown(app) } ?: return
+        if (shouldDiscardUpdate(release.version, null)) {
+            discardStaleUpdate(app)
+            return
+        }
         scope.launch {
             try {
+                if (shouldDiscardUpdate(release.version, null)) {
+                    discardStaleUpdate(app)
+                    return@launch
+                }
                 _state.value = State.Downloading(release, 0f)
                 val file = fetchApk(app, release, githubToken(app)) { _state.value = State.Downloading(release, it) }
+                if (isStaleRelease(app, release, file)) {
+                    discardStaleUpdate(app, file)
+                    return@launch
+                }
                 _state.value = State.Ready(release, file)
             } catch (error: Exception) {
-                Log.w(TAG, "Update download failed", error)
-                _state.value = State.Failed(error.message ?: error.javaClass.simpleName)
+                if (error is StaleUpdateException || shouldDiscardUpdate(release.version, null)) {
+                    discardStaleUpdate(app)
+                } else {
+                    Log.w(TAG, "Update download failed", error)
+                    _state.value = State.Failed(error.message ?: error.javaClass.simpleName)
+                }
             }
         }
     }
@@ -234,6 +283,10 @@ object UpdateManager {
     fun install(context: Context) {
         val ready = _state.value as? State.Ready ?: return
         val app = context.applicationContext
+        if (isStaleRelease(app, ready.release, ready.file)) {
+            discardStaleUpdate(app, ready.file)
+            return
+        }
         val needsPermission = try {
             installPermissionRequired(
                 Build.VERSION.SDK_INT,
@@ -373,10 +426,178 @@ object UpdateManager {
 
     private fun apkFile(context: Context, release: Release) = File(updatesDir(context), "ShellForge-${release.version}.apk")
 
+    private class StaleUpdateException : IOException()
+
+    /**
+     * True when an update cannot be newer than the running build: its APK versionCode is at or
+     * below [installedVersionCode], or its version name is not newer than [installedVersionName].
+     */
+    internal fun shouldDiscardUpdate(
+        versionName: String?,
+        versionCode: Long?,
+        installedVersionName: String = BuildConfig.VERSION_NAME,
+        installedVersionCode: Long = BuildConfig.VERSION_CODE.toLong(),
+    ): Boolean {
+        if (versionCode != null && versionCode <= installedVersionCode) return true
+        val name = versionName?.trim()?.removePrefix("v").orEmpty()
+        return if (name.isEmpty()) versionCode == null else !isNewer(name, installedVersionName)
+    }
+
+    /**
+     * Removes unfinished `.part` files and cached APKs whose archive metadata (versionCode /
+     * versionName) or filename version is not newer than the installed app. Pure and JVM-testable.
+     */
+    internal fun cleanUpdatesDirectory(
+        dir: File,
+        installedVersionName: String = BuildConfig.VERSION_NAME,
+        installedVersionCode: Long = BuildConfig.VERSION_CODE.toLong(),
+        metadata: (File) -> CachedApkVersion? = { null },
+    ): Boolean {
+        var removed = false
+        dir.listFiles()?.forEach { file ->
+            val stale = when {
+                file.name.endsWith(".part", ignoreCase = true) -> true
+                else -> {
+                    val fromName = file.name.removePrefix("ShellForge-").removeSuffix(".apk")
+                    val info = if (file.name.endsWith(".apk", ignoreCase = true)) {
+                        runCatching { metadata(file) }.getOrNull()
+                    } else {
+                        null
+                    }
+                    if (info == null) {
+                        !isNewer(fromName, installedVersionName)
+                    } else {
+                        shouldDiscardUpdate(
+                            info.versionName?.takeIf { it.isNotBlank() } ?: fromName,
+                            info.versionCode,
+                            installedVersionName,
+                            installedVersionCode,
+                        )
+                    }
+                }
+            }
+            if (stale && file.delete()) removed = true
+        }
+        return removed
+    }
+
+    @Suppress("DEPRECATION")
+    private fun apkVersion(context: Context, apk: File): CachedApkVersion? = runCatching {
+        if (!apk.isFile) return@runCatching null
+        val info = context.packageManager.getPackageArchiveInfo(apk.absolutePath, 0)
+            ?: return@runCatching null
+        val code = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            info.longVersionCode
+        } else {
+            info.versionCode.toLong()
+        }
+        CachedApkVersion(info.versionName, code)
+    }.getOrNull()
+
+    private fun isStaleCachedFile(context: Context, file: File, release: Release? = null): Boolean {
+        if (!file.isFile) return true
+        val info = apkVersion(context, file)
+        val versionName = info?.versionName?.takeIf { it.isNotBlank() }
+            ?: release?.version
+            ?: file.name.removePrefix("ShellForge-").removeSuffix(".apk")
+        return shouldDiscardUpdate(versionName, info?.versionCode)
+    }
+
+    /** True when [release] (or its downloaded [file]) is not newer than the running build. */
+    internal fun isStaleRelease(context: Context, release: Release, file: File? = null): Boolean {
+        val installedCode = BuildConfig.VERSION_CODE.toLong()
+        if (shouldDiscardUpdate(release.version, null, BuildConfig.VERSION_NAME, installedCode)) return true
+        if (file == null) return false
+        if (!file.isFile) return true
+        val info = apkVersion(context, file) ?: return false
+        return shouldDiscardUpdate(
+            info.versionName?.takeIf { it.isNotBlank() } ?: release.version,
+            info.versionCode,
+            BuildConfig.VERSION_NAME,
+            installedCode,
+        )
+    }
+
+    /** UI guard: a stale `Ready` state must never offer Install. */
+    internal fun isStaleReady(context: Context, ready: State.Ready): Boolean =
+        isStaleRelease(context, ready.release, ready.file)
+
+    private fun clearPendingUpdate(context: Context) {
+        val editor = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+        PENDING_UPDATE_KEYS.forEach { editor.remove(it) }
+        editor.apply()
+    }
+
+    private fun discardStaleUpdate(context: Context, file: File? = null) {
+        if (file != null && file.exists()) file.delete()
+        cleanUpdatesDirectory(updatesDir(context)) { apkVersion(context, it) }
+        clearPendingUpdate(context)
+        _hasUpdate.value = false
+        _state.value = State.UpToDate
+    }
+
+    /**
+     * Compares cached APKs and pending preferences against the installed versionCode/versionName,
+     * deleting anything at or below the running app and showing UpToDate. Called on app startup,
+     * screen load ([checkIfDue]) and before start/download/install.
+     */
+    internal fun purgeIfStale(context: Context): Boolean {
+        val app = context.applicationContext
+        val installedCode = BuildConfig.VERSION_CODE.toLong()
+        val current = _state.value
+        var staleFound = false
+        var clearPending = false
+
+        if (current !is State.Downloading) {
+            if (cleanUpdatesDirectory(updatesDir(app)) { apkVersion(app, it) }) {
+                staleFound = true
+                clearPending = true
+            }
+        }
+
+        val pending = latestKnown(app)
+        if (pending != null &&
+            shouldDiscardUpdate(pending.version, null, BuildConfig.VERSION_NAME, installedCode)
+        ) {
+            clearPending = true
+            staleFound = true
+        }
+
+        val stateNeedsReset = when (current) {
+            is State.Available -> shouldDiscardUpdate(current.release.version, null, BuildConfig.VERSION_NAME, installedCode)
+            is State.Downloading -> shouldDiscardUpdate(current.release.version, null, BuildConfig.VERSION_NAME, installedCode)
+            is State.Ready -> isStaleRelease(app, current.release, current.file)
+            else -> false
+        }
+        if (stateNeedsReset) staleFound = true
+
+        if (clearPending) clearPendingUpdate(app)
+        if (stateNeedsReset) {
+            discardStaleUpdate(app, (current as? State.Ready)?.file)
+        } else if (staleFound) {
+            if (current is State.Idle) {
+                _hasUpdate.value = false
+                _state.value = State.UpToDate
+            } else if (current is State.UpToDate) {
+                _hasUpdate.value = false
+            }
+        }
+        return staleFound
+    }
+
     /** The APK for [release] if an earlier download finished and still checks out. */
     private fun downloaded(context: Context, release: Release): File? {
+        if (shouldDiscardUpdate(release.version, null)) {
+            discardStaleUpdate(context)
+            return null
+        }
         val file = apkFile(context, release)
         if (!file.isFile) return null
+        if (isStaleCachedFile(context, file, release)) {
+            file.delete()
+            discardStaleUpdate(context)
+            return null
+        }
         if (release.sha256 != null && sha256(file) != release.sha256) {
             file.delete()
             return null
@@ -438,6 +659,10 @@ object UpdateManager {
             connection.disconnect()
         }
 
+        if (!release.isNewerThanRunning()) {
+            part.delete()
+            throw StaleUpdateException()
+        }
         if (release.sha256 != null && sha256(part) != release.sha256) {
             part.delete()
             throw IOException("The download does not match the checksum in the release notes; discarded.")
@@ -446,10 +671,22 @@ object UpdateManager {
             part.delete()
             throw IOException("The download is not signed with ShellForge's release key; discarded.")
         }
+        val archive = apkVersion(context, part)
+        if (archive != null && shouldDiscardUpdate(
+                archive.versionName?.takeIf { it.isNotBlank() } ?: release.version,
+                archive.versionCode,
+            )
+        ) {
+            part.delete()
+            throw StaleUpdateException()
+        }
         target.delete()
         if (!part.renameTo(target)) throw IOException("Could not store the download.")
         return target
     }
+
+    private fun Release.isNewerThanRunning(): Boolean =
+        !shouldDiscardUpdate(version, null)
 
     private fun sha256(file: File): String {
         val digest = MessageDigest.getInstance("SHA-256")
@@ -485,10 +722,7 @@ object UpdateManager {
 
     /** Removes APKs of versions that are not newer than the installed one, and unfinished downloads. */
     private fun cleanUp(context: Context) {
-        updatesDir(context).listFiles()?.forEach { file ->
-            val version = file.name.removePrefix("ShellForge-").removeSuffix(".apk").removeSuffix(".apk.part")
-            if (file.name.endsWith(".part") || !isNewer(version, BuildConfig.VERSION_NAME)) file.delete()
-        }
+        cleanUpdatesDirectory(updatesDir(context)) { apkVersion(context, it) }
     }
 
     /** True when [candidate] is a higher dotted version than [current]. */

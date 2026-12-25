@@ -4,7 +4,7 @@
 # The base image ships without package lists, a compiler, git, Python tooling or Node, so agent
 # CLIs installed straight after the app cannot run. This brings the system up to date and puts
 # those in place. It runs automatically in the first Shell session (see ShellSetup.kt) and can be
-# re-run at any time with `termfold-setup`; every step is safe to repeat.
+# re-run at any time with `shellforge-setup`; every step is safe to repeat.
 #
 # @NODE_VERSION@ is filled in by the app, so the Node here is the same one its agent installer
 # expects and neither replaces the other's.
@@ -29,7 +29,7 @@ orange=$'\033[38;5;208m'; dim=$'\033[2m'; red=$'\033[31m'; green=$'\033[32m'; re
 step() { printf '\n%s==>%s %s\n' "$orange" "$reset" "$*"; }
 fail() {
   printf '\n%s%s%s\n' "$red" "$*" "$reset"
-  printf '%sSetup will run again the next time you open a Shell, or run: termfold-setup%s\n\n' "$dim" "$reset"
+  printf '%sSetup will run again the next time you open a Shell, or run: shellforge-setup%s\n\n' "$dim" "$reset"
   exit 1
 }
 
@@ -74,6 +74,36 @@ apt-get "${APT_OPTS[@]}" install --no-install-recommends \
   jq ripgrep fd-find tree tzdata bash-completion rsync patch iproute2 dnsutils \
   || fail "Installing developer tools failed."
 
+# Android Gradle Plugin normally unpacks an x86_64 aapt2 binary; on ARM64 use Debian's native
+# package when this image has it, then point Gradle at /usr/bin/aapt2.
+step "Checking for native ARM64 aapt2"
+if [ "$(dpkg --print-architecture)" = "arm64" ] && [ ! -x /usr/bin/aapt2 ]; then
+  if apt-cache show aapt2 >/dev/null 2>&1; then
+    apt-get "${APT_OPTS[@]}" install --no-install-recommends aapt2 >/dev/null 2>&1 || true
+  fi
+fi
+if [ -x /usr/bin/aapt2 ]; then
+  step "Configuring Gradle to use system aapt2"
+  props=/root/.gradle/gradle.properties
+  mkdir -p /root/.gradle
+  touch "$props"
+  if grep -qE '^[[:space:]]*android\.aapt2FromMavenOverride[[:space:]]*=' "$props"; then
+    # Keep the first occurrence normalized to /usr/bin/aapt2 and drop duplicates; leave all
+    # other user properties in their original order.
+    awk 'BEGIN { kept = 0 }
+      /^[[:space:]]*android\.aapt2FromMavenOverride[[:space:]]*=/ {
+        if (!kept) { print "android.aapt2FromMavenOverride=/usr/bin/aapt2"; kept = 1 }
+        next
+      }
+      { print }' "$props" > "$props.shellforge.tmp" && mv "$props.shellforge.tmp" "$props"
+  else
+    if [ -s "$props" ] && [ -n "$(tail -c 1 "$props")" ]; then
+      printf '\n' >> "$props"
+    fi
+    printf '%s\n' 'android.aapt2FromMavenOverride=/usr/bin/aapt2' >> "$props"
+  fi
+fi
+
 step "Installing Node.js $NODE_VERSION"
 if [ "$(cat /opt/node/.termfold-version 2>/dev/null)" != "$NODE_VERSION" ]; then
   case "$(dpkg --print-architecture)" in
@@ -82,10 +112,24 @@ if [ "$(cat /opt/node/.termfold-version 2>/dev/null)" != "$NODE_VERSION" ]; then
     *) fail "No Node.js build for $(uname -m)." ;;
   esac
   url="https://nodejs.org/dist/$NODE_VERSION/node-$NODE_VERSION-linux-$arch.tar.xz"
-  curl -fL --retry 3 -o /tmp/node.tar.xz "$url" || fail "Downloading Node.js failed."
+  # Keep the partial download in persistent state so a stopped setup resumes instead of
+  # starting over. Retry once without -C - for servers that reject Range requests.
+  part="$STATE/node-$NODE_VERSION-linux-$arch.tar.xz.part"
+  if ! curl -fL -C - --retry 5 --retry-delay 3 --connect-timeout 20 --speed-limit 8192 --speed-time 30 -o "$part" "$url"; then
+    printf '%sResuming the Node.js download failed; retrying without resume.%s\n' "$dim" "$reset"
+    rm -f "$part"
+    curl -fL --retry 5 --retry-delay 3 --connect-timeout 20 --speed-limit 8192 --speed-time 30 -o "$part" "$url" \
+      || fail "Downloading Node.js failed."
+  fi
+  # Never unpack a truncated or corrupted archive; discard it so the next run downloads cleanly.
+  if ! xz -t "$part" || ! tar -tJf "$part" >/dev/null 2>&1; then
+    rm -f "$part"
+    fail "The Node.js download failed its integrity check; the partial file was removed."
+  fi
   rm -rf /opt/node.new && mkdir -p /opt/node.new
-  tar -xJf /tmp/node.tar.xz -C /opt/node.new --strip-components=1 || fail "Unpacking Node.js failed."
-  rm -rf /opt/node && mv /opt/node.new /opt/node && rm -f /tmp/node.tar.xz
+  tar -xJf "$part" -C /opt/node.new --strip-components=1 || fail "Unpacking Node.js failed."
+  [ -x /opt/node.new/bin/node ] || fail "The Node.js archive did not contain bin/node."
+  rm -rf /opt/node && mv /opt/node.new /opt/node && rm -f "$part"
   printf '%s' "$NODE_VERSION" > /opt/node/.termfold-version
 else
   printf '%salready installed%s\n' "$dim" "$reset"

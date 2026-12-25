@@ -15,7 +15,7 @@ import java.io.File
  * The base image has no package lists, compiler, git or Node, so an agent CLI run straight after
  * installing the app fails. The setup itself is a shell script (assets/termfold-setup.sh) that the
  * first Shell session runs in front of the user, so progress and any failure are visible and it
- * can be re-run by hand with `termfold-setup`.
+ * can be re-run by hand with `shellforge-setup`.
  *
  * The agent CLIs are not installed up front — together they are several hundred MB. Instead a
  * small stand-in for each lives in /usr/local/bin: the first `claude` (or `codex`, ...) installs the
@@ -45,7 +45,7 @@ object ShellSetup {
     fun isDone(context: Context): Boolean = File(ShellPaths.rootfsDir(context), MARKER).isFile
 
     /**
-     * Installs the script, the `termfold-setup` command and the CLI stand-ins into the guest.
+     * Installs the script, the `shellforge-setup` command and the CLI stand-ins into the guest.
      * Cheap and idempotent: files are only rewritten when their content changed.
      */
     fun install(context: Context, rootfs: File) {
@@ -59,9 +59,32 @@ object ShellSetup {
                 .replace("@NODE_VERSION@", AcpInstaller.NODE_VERSION)
             writeExecutable(File(rootfs, SCRIPT.trimStart('/')), script)
             writeExecutable(
-                File(rootfs, "usr/local/bin/termfold-setup"),
-                "#!/bin/sh\n# Re-runs TermFold's environment setup.\nexec /bin/bash $SCRIPT --force \"\$@\"\n",
+                File(rootfs, "usr/local/bin/shellforge-setup"),
+                "#!/bin/sh\n# Re-runs ShellForge's environment setup.\nexec /bin/bash $SCRIPT --force \"\$@\"\n",
             )
+            // Older notes and scripts still call termfold-setup: keep a quiet alias. Prefer a
+            // relative symlink; storage that refuses links gets an equivalent tiny wrapper.
+            val legacySetup = File(rootfs, "usr/local/bin/termfold-setup")
+            runCatching {
+                if (legacySetup.exists() ||
+                    java.nio.file.Files.isSymbolicLink(legacySetup.toPath())
+                ) {
+                    legacySetup.delete()
+                }
+            }
+            runCatching {
+                legacySetup.parentFile?.mkdirs()
+                java.nio.file.Files.createSymbolicLink(
+                    legacySetup.toPath(),
+                    java.nio.file.Paths.get("shellforge-setup"),
+                )
+            }.onFailure {
+                runCatching { java.nio.file.Files.deleteIfExists(legacySetup.toPath()) }
+                writeExecutable(
+                    legacySetup,
+                    "#!/bin/sh\nexec /usr/local/bin/shellforge-setup \"\$@\"\n",
+                )
+            }
             CLIS.forEach { (bin, pkg) ->
                 writeExecutable(File(rootfs, "usr/local/bin/$bin"), standIn(bin, pkg))
             }
@@ -295,7 +318,7 @@ object ShellSetup {
         |real=/opt/node/bin/$bin
         |if [ ! -x "${'$'}real" ]; then
         |  if [ ! -x /opt/node/bin/npm ]; then
-        |    echo "Node.js is not set up yet. Run: termfold-setup" >&2
+        |    echo "Node.js is not set up yet. Run: shellforge-setup" >&2
         |    exit 1
         |  fi
         |  printf '\033[38;5;208m==>\033[0m Installing %s (one time)\n' "$pkg"

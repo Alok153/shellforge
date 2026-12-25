@@ -798,7 +798,7 @@ function installedBridgeTemplate() {
   let template = readIf(BRIDGE_TEMPLATE);
   if (!template) template = readIf(BRIDGE_SCRIPT);
   if (!template) {
-    throw new Error('The crash bridge template is not installed yet. Open ShellForge once, or run termfold-setup, then try again.');
+    throw new Error('The crash bridge template is not installed yet. Open ShellForge once, or run shellforge-setup, then try again.');
   }
   return template.replace(/@SHELLFORGE_PACKAGE@/g, process.env.SHELLFORGE_PACKAGE || 'com.akn.shellforge');
 }

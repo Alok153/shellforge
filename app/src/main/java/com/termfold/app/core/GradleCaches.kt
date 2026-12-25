@@ -7,8 +7,9 @@ import java.io.File
  *
  * Two things are handled here:
  *
- *  - `~/.gradle/gradle.properties` always gets `org.gradle.caching=true`, while every other
- *    property the user (or an agent) put in that file is left exactly as it was;
+ *  - `~/.gradle/gradle.properties` always gets `org.gradle.caching=true` and, when Debian's
+ *    native ARM64 `/usr/bin/aapt2` is executable, `android.aapt2FromMavenOverride=/usr/bin/aapt2`,
+ *    while every other property the user (or an agent) put in that file is left exactly as it was;
  *  - the optional "Centralize Gradle project caches" switch writes a tiny shell function that
  *    adds `--project-cache-dir "$HOME/.cache/gradle-projects/$(basename "$PWD")"` to `gradle`.
  *
@@ -21,6 +22,8 @@ object GradleCaches {
     const val PROPERTIES_GUEST = "/root/.gradle/gradle.properties"
     const val PROJECT_CACHE_GUEST = "/root/.cache/gradle-projects"
     const val CACHING_PROPERTY = "org.gradle.caching=true"
+    const val AAPT2_GUEST = "/usr/bin/aapt2"
+    const val AAPT2_PROPERTY = "android.aapt2FromMavenOverride=/usr/bin/aapt2"
 
     private const val HOOK_START = "# ShellForge gradle cache:start"
     private const val HOOK_END = "# ShellForge gradle cache:end"
@@ -28,13 +31,28 @@ object GradleCaches {
     private const val BASHRC_GUEST = "/root/.bashrc"
 
     private val CACHING_LINE = Regex("(?m)^\\s*org\\.gradle\\.caching\\s*=.*$")
+    private val AAPT2_LINE = Regex("^[ \\t]*android\\.aapt2FromMavenOverride[ \\t]*=.*$")
 
-    /** Adds the build-cache property once, preserving every other line in the file. */
+    /** Adds the build-cache and native aapt2 properties once, preserving every other line. */
     fun ensureProperties(rootfs: File) {
         val file = File(rootfs, PROPERTIES_GUEST.trimStart('/'))
         val current = runCatching { if (file.isFile) file.readText() else "" }.getOrDefault("")
+        val cached = ensureCaching(current)
+        val updated = if (aapt2Available(rootfs)) ensureAapt2(cached) else cached
+        writeIfChanged(file, updated)
+    }
+
+    private fun aapt2Available(rootfs: File): Boolean {
+        val aapt2 = File(rootfs, AAPT2_GUEST.trimStart('/'))
+        return runCatching {
+            java.nio.file.Files.isExecutable(aapt2.toPath()) ||
+                (aapt2.exists() && aapt2.canExecute())
+        }.getOrDefault(false)
+    }
+
+    private fun ensureCaching(current: String): String {
         val match = CACHING_LINE.find(current)
-        val updated = when {
+        return when {
             match == null -> {
                 val header = "# ShellForge: reuse Gradle build outputs across runs.\n"
                 when {
@@ -46,7 +64,33 @@ object GradleCaches {
             match.value.substringAfter('=').trim().equals("true", ignoreCase = true) -> current
             else -> current.replaceRange(match.range, CACHING_PROPERTY)
         }
-        writeIfChanged(file, updated)
+    }
+
+    /** Uses Debian's native ARM64 aapt2 only when /usr/bin/aapt2 is present and executable. */
+    private fun ensureAapt2(current: String): String {
+        val lines = current.split('\n')
+        if (lines.none { AAPT2_LINE.matches(it) }) {
+            val header = "# ShellForge: use Debian's native ARM64 aapt2 for Android builds.\n"
+            return when {
+                current.isBlank() -> header + AAPT2_PROPERTY + "\n"
+                current.endsWith("\n") -> current + header + AAPT2_PROPERTY + "\n"
+                else -> current + "\n\n" + header + AAPT2_PROPERTY + "\n"
+            }
+        }
+        var kept = false
+        val normalized = buildList {
+            for (line in lines) {
+                if (AAPT2_LINE.matches(line)) {
+                    if (!kept) {
+                        add(AAPT2_PROPERTY)
+                        kept = true
+                    }
+                } else {
+                    add(line)
+                }
+            }
+        }
+        return normalized.joinToString("\n")
     }
 
     /** True when the shell hook is installed in the guest's `~/.bashrc`. */

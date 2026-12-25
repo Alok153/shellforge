@@ -22,7 +22,7 @@ import java.nio.file.attribute.BasicFileAttributes
  * agent CLI installed with npm, which are plain glibc programs and run the same on Debian), `/home`,
  * `/srv`, the scripts in `/usr/local/bin` and the packages in `/usr/local/lib/node_modules`. What is not kept is the operating system itself: the
  * packages installed with apt belong to Ubuntu. Their names are recorded, and the first shell
- * session installs them again from Debian ([ShellSetup], `termfold-setup.sh`).
+ * session installs them again from Debian ([ShellSetup], the ShellForge environment setup).
  *
  * The order is chosen so that a crash or a killed app at any point can be finished later from what
  * is on disk, and so that nothing the user owns is ever only in a place that gets deleted:

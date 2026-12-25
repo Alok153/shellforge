@@ -685,6 +685,42 @@ class LocalHttpServerTest {
     }
 
     @Test
+    fun `health backend_reason carries combined OpenCL shim and ggml device diagnostics`() {
+        val reason = "CPU (SIMD) fallback · OpenCL unavailable: OpenCL runtime unavailable" +
+            " · shim: libOpenCL.so: dlopen failed: library \"libOpenCL.so\" not found" +
+            " · ggml: device 'Adreno (TM) 830' OpenCL C version 1.2 below 2.0 required"
+        val fixture = Fixture(
+            status = EngineStatus(
+                phase = "loaded",
+                engine = "llama.cpp",
+                modelId = "qwen-local",
+                modelName = "Qwen Local",
+                backend = "CPU (SIMD)",
+                backendNote = "CPU (SIMD) fallback",
+                backendReason = reason,
+                contextSize = 4096,
+                rssMb = 1400.0,
+                availableRamMb = 3200,
+            ),
+        )
+        try {
+            val health = fixture.request("GET", "/health")
+            assertEquals(200, health.status)
+            assertByteExactJson(health)
+            val json = health.json()
+            assertEquals(reason, json.getString("backend_reason"))
+            assertEquals("CPU (SIMD) fallback", json.getString("backend_note"))
+            val reported = json.getString("backend_reason")
+            assertTrue(reported.contains("dlopen failed"))
+            assertTrue(reported.contains("shim:"))
+            assertTrue(reported.contains("ggml:"))
+            assertTrue(reported.contains("OpenCL C version 1.2 below 2.0 required"))
+        } finally {
+            fixture.close()
+        }
+    }
+
+    @Test
     fun `loopback internal unload acknowledges and health reports manual stopped`() {
         val fixture = Fixture(
             status = EngineStatus(
