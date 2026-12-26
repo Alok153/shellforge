@@ -1772,7 +1772,9 @@ private fun ActiveModelCard(
     var showBackendDetails by remember(status.modelId) { mutableStateOf(false) }
     val hasBackendDetails = !status.systemInfo.isNullOrBlank() ||
         !status.backendReason.isNullOrBlank() ||
-        !status.backendNote.isNullOrBlank()
+        !status.backendNote.isNullOrBlank() ||
+        !status.mmprojStatus.isNullOrBlank() ||
+        !status.openClCache.isNullOrBlank()
     // One crisp line only; verbose reason/note/system info live in BackendDetailsDialog.
     val backendLine = status.activeModelBackendLine(hasBackendDetails)
     val rssText = stringResource(
@@ -2039,8 +2041,17 @@ private fun BackendDetailsDialog(
     val context = LocalContext.current
     val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
     val reason = status.resolvedBackendReason()?.takeIf { it.isNotBlank() }
-    var copied by remember(reason, status.systemInfo) { mutableStateOf(false) }
-    val detailText = remember(status.backend, reason, status.backendNote, status.systemInfo) {
+    var copied by remember(reason, status.systemInfo, status.mmprojStatus, status.openClCache) {
+        mutableStateOf(false)
+    }
+    val detailText = remember(
+        status.backend,
+        reason,
+        status.backendNote,
+        status.systemInfo,
+        status.mmprojStatus,
+        status.openClCache,
+    ) {
         buildString {
             append("Backend: ").append(
                 status.backend?.takeIf { it.isNotBlank() }?.let {
@@ -2052,6 +2063,12 @@ private fun BackendDetailsDialog(
             }
             status.backendNote?.takeIf { it.isNotBlank() }?.let {
                 append("\nBackend note:\n").append(it)
+            }
+            status.mmprojStatus?.takeIf { it.isNotBlank() }?.let {
+                append("\nmmproj:\n").append(it)
+            }
+            status.openClCache?.takeIf { it.isNotBlank() }?.let {
+                append("\nOpenCL cache:\n").append(it)
             }
             status.systemInfo?.takeIf { it.isNotBlank() }?.let {
                 append("\nSystem info:\n").append(it)
@@ -2304,6 +2321,8 @@ private fun RuntimeTunePanel(
     onNCpuMoe: (Int) -> Unit,
     onMoeCacheMib: (Int) -> Unit,
     onContextSize: (Int) -> Unit,
+    mmprojAvailable: Boolean = false,
+    onIncludeVision: (Boolean) -> Unit = {},
 ) {
     val backend = resolved.hardwareMode
     val thinkingMode = resolved.thinkingMode
@@ -2413,6 +2432,23 @@ private fun RuntimeTunePanel(
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
         )
+
+        if (engine == EngineKind.LLAMA_CPP && mmprojAvailable) {
+            Spacer(Modifier.height(7.dp))
+            CheckRow(
+                checked = resolved.includeVision,
+                label = stringResource(R.string.local_models_load_mmproj),
+                onChange = onIncludeVision,
+            )
+            Spacer(Modifier.height(2.dp))
+            Text(
+                text = stringResource(R.string.local_models_mmproj_hint),
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
+                color = Palette.TextFaint,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
 
         if (supportsThinking) {
             Spacer(Modifier.height(7.dp))
@@ -2752,17 +2788,11 @@ private fun ImportedModelCard(
                 )
             }
         }
-        if (profile.visionAvailable) {
+        if (profile.visionAvailable && entry.engine == EngineKind.LITERT_LM) {
             Spacer(Modifier.height(5.dp))
             SlimCheck(
                 checked = effectiveIncludeVision,
-                label = stringResource(
-                    if (entry.engine == EngineKind.LITERT_LM) {
-                        R.string.local_models_card_vision_builtin
-                    } else {
-                        R.string.local_models_cap_vision
-                    },
-                ),
+                label = stringResource(R.string.local_models_card_vision_builtin),
                 onChange = { checked ->
                     updateSettings { it.withIncludeVision(checked) }
                 },
@@ -2888,6 +2918,8 @@ private fun ImportedModelCard(
                 onNCpuMoe = { value -> updateSettings { it.withNCpuMoe(value) } },
                 onMoeCacheMib = { value -> updateSettings { it.withMoeCacheMib(value) } },
                 onContextSize = { value -> updateSettings { it.withContextSize(value) } },
+                mmprojAvailable = profile.visionAvailable,
+                onIncludeVision = { value -> updateSettings { it.withIncludeVision(value) } },
             )
         }
     }
@@ -3304,7 +3336,7 @@ private fun FamilyModelCard(
                 },
             )
         }
-        if (visionAvailable) {
+        if (visionAvailable && card.engine == EngineKind.LITERT_LM) {
             Spacer(Modifier.height(5.dp))
             SlimCheck(
                 checked = effectiveIncludeVision,
@@ -3506,6 +3538,8 @@ private fun FamilyModelCard(
                 onNCpuMoe = { value -> updateSettings { it.withNCpuMoe(value) } },
                 onMoeCacheMib = { value -> updateSettings { it.withMoeCacheMib(value) } },
                 onContextSize = { value -> updateSettings { it.withContextSize(value) } },
+                mmprojAvailable = visionAvailable,
+                onIncludeVision = { value -> updateSettings { it.withIncludeVision(value) } },
             )
         }
     }

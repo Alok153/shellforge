@@ -80,10 +80,18 @@ class LlamaCppBackend(
     @Volatile
     private var systemInfo: String = ""
 
+    @Volatile
+    private var mmprojStatus: String = ""
+
+    @Volatile
+    private var openClCache: String = ""
+
     override suspend fun load(config: LoadConfig) {
         withContext(Dispatchers.IO) {
             unload()
-            val native = nativeCall(config, nativeLibraryDir)
+            // Boost n_threads_batch for the repack phase before the OpenCL GPU upload; the
+            // normal runtime contract returned by nativeCall() stays at 6 for generation.
+            val native = repackCall(config, nativeLibraryDir)
             val h = try {
                 LlamaBridge.nativeLoad(
                     modelPath = native.modelPath,
@@ -121,6 +129,8 @@ class LlamaCppBackend(
             val gpuLayers = runCatching { LlamaBridge.nativeResolvedGpuLayers(h) }.getOrDefault(0)
             val reason = runCatching { LlamaBridge.nativeBackendReason(h) }.getOrDefault("")
             val info = runCatching { LlamaBridge.nativeSystemInfo() }.getOrDefault("")
+            val mmproj = LocalRuntimeDiagnostics.mmprojStatus(config).orEmpty()
+            val cache = OpenClProgramCache.diagnosticLine().orEmpty()
             synchronized(lock) {
                 handle = h
                 loaded = config
@@ -132,6 +142,8 @@ class LlamaCppBackend(
                 resolvedGpuLayers = gpuLayers
                 backendReason = reason
                 systemInfo = info
+                mmprojStatus = mmproj
+                openClCache = cache
             }
         }
     }
@@ -156,6 +168,8 @@ class LlamaCppBackend(
             resolvedGpuLayers = 0
             backendReason = ""
             systemInfo = ""
+            mmprojStatus = ""
+            openClCache = ""
         }
     }
 
@@ -274,6 +288,7 @@ class LlamaCppBackend(
                 append(" · f16/q8_0 KV · prompt cache reuse")
                 if (cfg?.moeStreaming == true || cfg?.isMoe == true) append(" · MoE Disk Streaming (mmap/CPU experts)")
                 if (cfg?.nCpuMoe?.let { it > 0 } == true) append(" · ${cfg.nCpuMoe} CPU MoE layers")
+                mmprojStatus.takeIf { it.isNotBlank() }?.let { append(" · mmproj: $it") }
                 if (backendNote.isNotBlank()) append(" · $backendNote")
             },
         )
@@ -308,10 +323,37 @@ class LlamaCppBackend(
                 ).orEmpty()
             }.ifBlank { null },
             systemInfo = systemInfo.ifBlank { null },
+            mmprojStatus = (LocalRuntimeDiagnostics.mmprojStatus(cfg) ?: mmprojStatus)
+                .takeIf { it.isNotBlank() },
+            openClCache = (OpenClProgramCache.diagnosticLine() ?: openClCache)
+                .takeIf { it.isNotBlank() },
         )
     }
 
     companion object {
+        const val REPACK_MIN_THREADS_BATCH = 8
+        const val REPACK_MAX_THREADS_BATCH = 16
+
+        /**
+         * Loading call used by [load]: keeps `n_threads_batch` high while native weight
+         * loading/repacking runs before the OpenCL GPU upload. Pure [nativeCall] remains the
+         * steady-state runtime contract (4/6 threads) for tests and generation configuration.
+         */
+        internal fun repackCall(
+            config: LoadConfig,
+            nativeLibraryDir: String,
+            availableProcessors: Int = Runtime.getRuntime().availableProcessors(),
+        ): LlamaCppNativeCall {
+            val base = nativeCall(config, nativeLibraryDir)
+            if (!base.openClRequested) return base
+            val target = availableProcessors.coerceIn(
+                REPACK_MIN_THREADS_BATCH,
+                REPACK_MAX_THREADS_BATCH,
+            )
+            val boosted = maxOf(base.nThreadsBatch, target).coerceAtMost(REPACK_MAX_THREADS_BATCH)
+            return if (boosted > base.nThreadsBatch) base.copy(nThreadsBatch = boosted) else base
+        }
+
         /** Builds the exact native runtime contract (threads/batches/KV/OpenCL/library dir). */
         internal fun nativeCall(config: LoadConfig, nativeLibraryDir: String): LlamaCppNativeCall {
             val native = LlamaConfigBuilder.build(config)

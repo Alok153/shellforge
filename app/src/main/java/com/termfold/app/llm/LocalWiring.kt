@@ -140,9 +140,12 @@ object LocalWiring {
     /** Re-syncs configs/env while the toggle is on; cheap no-op when nothing changed. */
     fun syncIfEnabled(context: Context) {
         if (!LocalModelStore.isWiringEnabled(context)) return
+        val status = LocalModelStore.readStatus(context)
+        // Publish OpenCode/Pi wiring only once a model is actually loaded; while a load is in
+        // progress (or failed) the existing wiring is preserved without rewriting/re-triggering.
+        if (!status.isLoaded) return
         val rootfs = ShellPaths.rootfsDir(context)
         val models = LocalModelStore(context).list()
-        val status = LocalModelStore.readStatus(context)
         val server = LocalModelStore.readServerConfig(context)
         writeGuestFiles(rootfs, models, status, server)
         writeEnv(context, rootfs, models, status, server)

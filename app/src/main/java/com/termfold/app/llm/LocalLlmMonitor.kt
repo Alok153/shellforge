@@ -2,7 +2,10 @@ package com.termfold.app.llm
 
 import android.app.Application
 import android.content.Context
+import com.termfold.app.core.CustomProviderWiring
+import com.termfold.app.core.CustomProviders
 import com.termfold.app.notify.Notifier
+import com.termfold.app.shell.ShellPaths
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -21,19 +24,32 @@ object LocalLlmMonitor {
 
     private var started = false
 
+    /** One startup auto-load attempt per process/wiring session; failures never auto-retry. */
+    @Volatile
+    private var autoLoadAttempted: Boolean = false
+
     fun start(app: Application) {
         if (started) return
         started = true
         CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
             var lastWiringKey = ""
+            var lastCustomKey: String? = null
             while (true) {
-                runCatching { lastWiringKey = tick(app, lastWiringKey) }
+                runCatching {
+                    val keys = tick(app, lastWiringKey, lastCustomKey)
+                    lastWiringKey = keys.first
+                    lastCustomKey = keys.second
+                }
                 delay(1_500)
             }
         }
     }
 
-    private fun tick(app: Application, lastWiringKey: String): String {
+    private suspend fun tick(
+        app: Application,
+        lastWiringKey: String,
+        lastCustomKey: String?,
+    ): Pair<String, String?> {
         val markerPid = LocalModelStore.activePid(app)
         val pidAlive = markerPid != null && LocalModelStore.isPidAlive(app, markerPid)
         val markerDead = markerPid != null && !pidAlive
@@ -104,8 +120,45 @@ object LocalLlmMonitor {
             }
         }
 
-        if (!LocalModelStore.isWiringEnabled(app)) return ""
+        val wiringEnabled = LocalModelStore.isWiringEnabled(app)
+        if (!wiringEnabled) {
+            autoLoadAttempted = false
+        } else {
+            val now = System.currentTimeMillis()
+            val current = LocalModelStore.readStatusRaw(app)
+            val loadingActive = current.phase == "loading" &&
+                (LocalModelStore.isServiceAlive(app) ||
+                    now - current.updatedAt in 0..LocalLoadTimeouts.STALE_LOADING_GRACE_MS)
+            if (current.isLoaded || loadingActive) {
+                // Already loaded/loading: startup/bind/resume must not trigger a second load.
+                autoLoadAttempted = true
+            } else if (!autoLoadAttempted) {
+                val last = LocalModelStore.readLastLoad(app)
+                if (last != null) {
+                    // Exactly one launch attempt: start :local_llm once, wait for its ready
+                    // marker, send one guarded ACTION_LOAD, and never auto-retry on failure.
+                    autoLoadAttempted = true
+                    runCatching { LocalLlmClient.loadModel(app, last) }
+                }
+            }
+        }
+
+        if (!wiringEnabled) {
+            // Local wiring is OFF: keep custom OpenAI-compatible provider configs/env in sync.
+            val providers = CustomProviders.load(app)
+            val signature = CustomProviderWiring.signature(providers)
+            if (signature != lastCustomKey) {
+                runCatching { CustomProviderWiring.apply(ShellPaths.rootfsDir(app), providers) }
+            }
+            return "" to signature
+        }
+
         val status = LocalModelStore.readStatus(app)
+        if (!status.isLoaded) {
+            // Preserve existing guest wiring without rewriting/publishing it until the engine is
+            // actually loaded (write OpenCode/Pi wiring only once phase == "loaded").
+            return "" to null
+        }
         val server = LocalModelStore.readServerConfig(app)
         val models = LocalModelStore(app).list()
         val key = buildString {
@@ -124,7 +177,7 @@ object LocalLlmMonitor {
         if (key != lastWiringKey) {
             runCatching { LocalWiring.syncIfEnabled(app) }
         }
-        return key
+        return key to null
     }
 
     fun cancelRecovery(context: Context) {

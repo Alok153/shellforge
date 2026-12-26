@@ -1010,6 +1010,8 @@
     <string name="local_models_card_mmproj_size">+mmproj %1$s</string>
     <string name="local_models_card_vision_builtin">Vision (builtin)</string>
     <string name="local_models_cap_vision">Vision</string>
+    <string name="local_models_load_mmproj">Load vision projector (mmproj)</string>
+    <string name="local_models_mmproj_hint">Off by default for faster text/code loads (~644 MB saved). Turn on only for screenshot vision.</string>
     <string name="local_models_status_ready">Ready to load</string>
     <string name="local_models_status_not_downloaded">Not downloaded</string>
     <string name="local_models_tune_cd">Runtime tuning</string>
@@ -1019,4 +1021,33 @@
     <string name="local_models_backend_short_hybrid">Hybrid</string>
     <string name="local_models_backend_short_npu">NPU</string>
     <string name="local_models_reduce_context">Reduce context to %1$s</string>
+
+    <!-- Settings > API keys: custom OpenAI-compatible providers -->
+    <string name="custom_providers_title">Custom OpenAI-compatible providers</string>
+    <string name="custom_providers_body">Add your own OpenAI-compatible endpoint (base URL + API key). Used by OpenCode, Pi and the Repair Agent when Use Local Model is off.</string>
+    <string name="custom_providers_add">Add provider</string>
+    <string name="custom_providers_none">No custom providers yet</string>
+    <string name="custom_providers_edit_title">Edit provider</string>
+    <string name="custom_providers_new_title">Add provider</string>
+    <string name="custom_providers_name">Name</string>
+    <string name="custom_providers_name_placeholder">e.g. My Provider</string>
+    <string name="custom_providers_base_url">Base URL</string>
+    <string name="custom_providers_base_url_placeholder">https://api.example.com/v1</string>
+    <string name="custom_providers_api_key">API Key</string>
+    <string name="custom_providers_api_key_placeholder">sk-…</string>
+    <string name="custom_providers_model_id">Model ID</string>
+    <string name="custom_providers_model_id_placeholder">e.g. gpt-4o-mini</string>
+    <string name="custom_providers_fetch_models">Fetch Models</string>
+    <string name="custom_providers_fetching">Fetching models…</string>
+    <string name="custom_providers_fetch_empty">No models returned</string>
+    <string name="custom_providers_fetch_failed">Could not fetch models: %1$s</string>
+    <string name="custom_providers_fetched">%1$d models fetched</string>
+    <string name="custom_providers_models_heading">Models (tap to select)</string>
+    <string name="custom_providers_save">Save provider</string>
+    <string name="custom_providers_saved">Provider saved.</string>
+    <string name="custom_providers_delete">Delete provider</string>
+    <string name="custom_providers_deleted">Provider removed.</string>
+    <string name="custom_providers_required">Name, Base URL and Model ID are required.</string>
+    <string name="custom_providers_models_label">%1$s · %2$s</string>
+    <string name="settings_api_keys_subtitle_custom">%1$d of %2$d keys set · %3$d custom</string>
 </resources>

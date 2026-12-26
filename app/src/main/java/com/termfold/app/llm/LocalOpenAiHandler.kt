@@ -101,6 +101,14 @@ class LocalOpenAiHandler(
                 status.systemInfo?.takeIf { it.isNotBlank() } ?: JSONObject.NULL,
             )
             .put(
+                "mmproj_status",
+                status.mmprojStatus?.takeIf { it.isNotBlank() } ?: JSONObject.NULL,
+            )
+            .put(
+                "open_cl_cache",
+                status.openClCache?.takeIf { it.isNotBlank() } ?: JSONObject.NULL,
+            )
+            .put(
                 "error",
                 LocalLlmErrors.sanitizeText(status.error).takeIf { it.isNotBlank() } ?: JSONObject.NULL,
             )

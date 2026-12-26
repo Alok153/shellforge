@@ -369,7 +369,8 @@ object EntryRuntimeProfiles {
         } else {
             when (entry.engine) {
                 EngineKind.LITERT_LM -> entry.supportsVision || !entry.mmprojPath.isNullOrBlank()
-                EngineKind.LLAMA_CPP -> entry.supportsVision && !entry.mmprojPath.isNullOrBlank()
+                // llama.cpp +mmproj is opt-in: text/code loads stay ~644 MB lighter by default.
+                EngineKind.LLAMA_CPP -> false
                 EngineKind.MNN -> false
             }
         }

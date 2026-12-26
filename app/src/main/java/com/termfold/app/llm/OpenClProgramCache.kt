@@ -23,7 +23,39 @@ object OpenClProgramCache {
         "GGML_OPENCL_CACHE_DIR",
         "CL_CACHE_DIR",
         "XDG_CACHE_HOME",
+        "TMPDIR",
     )
+
+    @Volatile
+    private var configuredDirPath: String? = null
+
+    data class CacheStats(
+        val path: String,
+        val fileCount: Int,
+        val totalBytes: Long,
+    ) {
+        val hit: Boolean get() = fileCount > 0
+        val label: String
+            get() = "${if (hit) "hit" else "miss"} · $fileCount files · " +
+                LocalRuntimeDiagnostics.formatBytes(totalBytes)
+    }
+
+    fun stats(dir: File): CacheStats {
+        val files = runCatching {
+            dir.walkTopDown().filter { it.isFile }.toList()
+        }.getOrDefault(emptyList())
+        return CacheStats(
+            path = dir.absolutePath,
+            fileCount = files.size,
+            totalBytes = files.sumOf { it.length() },
+        )
+    }
+
+    /** Compact diagnostics line for Backend diagnostics; null until configure() ran. */
+    fun diagnosticLine(): String? {
+        val path = configuredDirPath ?: return null
+        return stats(File(path)).label
+    }
 
     fun cacheDir(context: Context): File =
         File(context.cacheDir, CACHE_SUBDIR).apply { mkdirs() }
@@ -41,6 +73,7 @@ object OpenClProgramCache {
     ): File {
         val dir = cacheDir(context)
         val path = dir.absolutePath
+        configuredDirPath = path
         environment(path).forEach { (name, value) ->
             runCatching { setenv(name, value) }
         }

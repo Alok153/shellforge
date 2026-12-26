@@ -17,6 +17,7 @@ import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
+import java.io.RandomAccessFile
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.Locale
@@ -81,7 +82,7 @@ data class LocalModelEntry(
         contextSize: Int = defaultContext,
         backend: BackendPreference = defaultBackend,
         precision: String = "low",
-        includeVision: Boolean = supportsVision,
+        includeVision: Boolean = false,
         kvCacheType: String = "q8_0",
         useMmap: Boolean = true,
         flashAttention: Boolean = true,
@@ -749,6 +750,10 @@ class LocalModelStore(private val context: Context) {
         fun localDir(context: Context): File =
             File(context.filesDir, "local_llm").apply { mkdirs() }
 
+        fun loadFlightFile(context: Context): File = File(localDir(context), "load_flight.json")
+        fun loadFlightLockFile(context: Context): File = File(localDir(context), "load_flight.lock")
+        fun serviceReadyFile(context: Context): File = File(localDir(context), "service_ready.json")
+
         fun modelsDir(context: Context): File =
             File(localDir(context), "models").apply { mkdirs() }
 
@@ -918,6 +923,57 @@ class LocalModelStore(private val context: Context) {
 
         fun clearActiveMarker(context: Context) {
             runCatching { activeMarkerFile(context).delete() }
+            clearServiceReady(context)
+        }
+
+        /** Signals from `:local_llm` that the foreground service is created and ready for commands. */
+        fun writeServiceReady(context: Context, pid: Long = android.os.Process.myPid().toLong()) {
+            writeTextAtomic(
+                serviceReadyFile(context),
+                JSONObject()
+                    .put("pid", pid)
+                    .put("readyAt", System.currentTimeMillis())
+                    .toString(),
+            )
+        }
+
+        fun clearServiceReady(context: Context) {
+            runCatching { serviceReadyFile(context).delete() }
+        }
+
+        fun isServiceReady(context: Context): Boolean {
+            val file = serviceReadyFile(context)
+            if (!file.isFile) return false
+            val pid = runCatching { JSONObject(file.readText()).optLong("pid", 0L) }.getOrNull() ?: 0L
+            return pid > 0L && isPidAlive(context, pid)
+        }
+
+        fun readLoadFlight(context: Context): LoadFlight? {
+            val file = loadFlightFile(context)
+            if (!file.isFile) return null
+            return runCatching { LoadFlight.fromJson(JSONObject(file.readText())) }.getOrNull()
+        }
+
+        fun writeLoadFlight(context: Context, flight: LoadFlight) {
+            writeTextAtomic(loadFlightFile(context), flight.toJson().toString())
+        }
+
+        fun clearLoadFlight(context: Context) {
+            runCatching { loadFlightFile(context).delete() }
+        }
+
+        /** Cross-process critical section around the load-flight check-and-mark mutation. */
+        fun <T> withLoadFlightLock(context: Context, block: () -> T): T {
+            val lockFile = loadFlightLockFile(context)
+            lockFile.parentFile?.mkdirs()
+            RandomAccessFile(lockFile, "rw").use { raf ->
+                val lock = raf.channel.lock()
+                try {
+                    return block()
+                } finally {
+                    runCatching { lock.release() }
+                }
+            }
         }
 
         fun activePid(context: Context): Long? {

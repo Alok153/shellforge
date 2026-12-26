@@ -83,4 +83,5 @@ class SettingsUiState {
     var backupExpanded by mutableStateOf(false)
     var storageExpanded by mutableStateOf(false)
     var envValues by mutableStateOf<Map<String, String>?>(null)
+    var customProviderCount by mutableIntStateOf(0)
 }

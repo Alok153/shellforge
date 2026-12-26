@@ -240,6 +240,7 @@ class MnnLlmBackend : LocalEngineBackend {
                 note = backendNote,
                 requested = cfg?.backend,
             ),
+            mmprojStatus = LocalRuntimeDiagnostics.mmprojStatus(cfg)?.takeIf { it.isNotBlank() },
         )
     }
 }

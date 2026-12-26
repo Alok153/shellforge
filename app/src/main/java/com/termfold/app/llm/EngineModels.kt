@@ -292,6 +292,10 @@ data class EngineMemoryStats(
     val backendReason: String? = null,
     /** llama.cpp runtime/CPU/OpenCL feature report from `llama_print_system_info()`. */
     val systemInfo: String? = null,
+    /** "loaded (<file>)" or "deferred (vision off · ~644 MB saved)". */
+    val mmprojStatus: String? = null,
+    /** OpenCL program cache status, e.g. "hit · 12 files · 3.4 MB". */
+    val openClCache: String? = null,
 )
 
 /**
@@ -336,6 +340,10 @@ data class EngineStatus(
     val backendReason: String? = null,
     /** llama.cpp runtime/CPU/OpenCL feature report from `llama_print_system_info()`. */
     val systemInfo: String? = null,
+    /** Whether the optional vision projector is loaded or deferred/skipped. */
+    val mmprojStatus: String? = null,
+    /** Persistent OpenCL program cache hit/file-count diagnostic. */
+    val openClCache: String? = null,
     val moeStreaming: Boolean = false,
     val error: String? = null,
     /** Sanitized technical log behind the friendly model error; never shown inline. */
@@ -368,6 +376,8 @@ data class EngineStatus(
         .put("backendNote", backendNote ?: JSONObject.NULL)
         .put("backendReason", backendReason ?: JSONObject.NULL)
         .put("systemInfo", systemInfo ?: JSONObject.NULL)
+        .put("mmprojStatus", mmprojStatus ?: JSONObject.NULL)
+        .put("openClCache", openClCache ?: JSONObject.NULL)
         .put("moeStreaming", moeStreaming)
         .put("error", error ?: JSONObject.NULL)
         .put("errorDetails", errorDetails ?: JSONObject.NULL)
@@ -394,6 +404,8 @@ data class EngineStatus(
             backendNote = json.optStringOrNull("backendNote"),
             backendReason = json.optStringOrNull("backendReason"),
             systemInfo = json.optStringOrNull("systemInfo"),
+            mmprojStatus = json.optStringOrNull("mmprojStatus"),
+            openClCache = json.optStringOrNull("openClCache"),
             moeStreaming = json.optBoolean("moeStreaming", false),
             error = json.optStringOrNull("error"),
             errorDetails = json.optStringOrNull("errorDetails"),
@@ -421,6 +433,8 @@ fun EngineStatus.asManualUnloadStopped(now: Long = System.currentTimeMillis()): 
         backendNote = null,
         backendReason = null,
         systemInfo = null,
+        mmprojStatus = null,
+        openClCache = null,
         contextSize = 0,
         modelBytes = 0L,
         tokensPerSec = 0.0,

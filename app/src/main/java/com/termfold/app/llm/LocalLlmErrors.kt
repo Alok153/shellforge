@@ -79,6 +79,8 @@ object LocalLlmErrors {
     const val NO_MODEL_REASON = "No local model is loaded yet."
     const val EMPTY_HANDLE_REASON = "The engine did not return a usable model handle."
     const val CANCELLED_REASON = "The operation was cancelled."
+    const val TIMEOUT_REASON =
+        "The model load stopped making progress and timed out. Check the model file and free RAM, then retry."
 
     private const val MAX_DETAILS_CHARS = 4_000
     private const val MAX_INLINE_CHARS = 500
@@ -99,6 +101,7 @@ object LocalLlmErrors {
         NO_MODEL_REASON,
         EMPTY_HANDLE_REASON,
         CANCELLED_REASON,
+        TIMEOUT_REASON,
     )
 
     private val ANSI = Regex("""\u001B\[[0-9;?]*[ -/]*[@-~]""")

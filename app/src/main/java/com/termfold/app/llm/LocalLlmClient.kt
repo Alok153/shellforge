@@ -5,10 +5,14 @@ import android.content.Intent
 import androidx.core.content.ContextCompat
 import com.termfold.app.notify.Notifier
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.net.HttpURLConnection
 import java.net.URL
 import java.nio.charset.StandardCharsets
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Main-process side of the `:local_llm` service boundary.
@@ -19,16 +23,79 @@ import java.nio.charset.StandardCharsets
  */
 object LocalLlmClient {
 
+    private val loadMutex = Mutex()
+    private val loadInFlight = AtomicBoolean(false)
+
+    @Volatile
+    private var loadingModelId: String? = null
+
+    /**
+     * Single-flight load entry point shared by the Settings UI, Reload buttons and the startup
+     * auto-load monitor. Duplicate triggers for the same model while it is LOADING or LOADED are
+     * absorbed here (in-process mutex + cross-process file lock + persisted flight record), so
+     * the service never receives a second ACTION_LOAD that would cancel/restart a slow OpenCL
+     * upload. The first trigger starts `:local_llm` once, waits for the service-ready marker,
+     * then sends exactly one load request.
+     */
     suspend fun loadModel(context: Context, config: LoadConfig): Result<Unit> =
         withContext(Dispatchers.IO) {
-            runCatching<Unit> {
-                val app = context.applicationContext
-                val intent = Intent(app, LocalLlmService::class.java)
-                    .setAction(LocalLlmService.ACTION_LOAD)
-                    .putExtra(LocalLlmService.EXTRA_LOAD_CONFIG, config.toJson().toString())
-                ContextCompat.startForegroundService(app, intent)
+            loadMutex.withLock {
+                runCatching<Unit> {
+                    val app = context.applicationContext
+                    val now = System.currentTimeMillis()
+                    val proceed = LocalModelStore.withLoadFlightLock(app) {
+                        val status = LocalModelStore.readStatusRaw(app)
+                        val flight = LocalModelStore.readLoadFlight(app)
+                        val alive = LocalModelStore.isServiceAlive(app)
+                        if (LoadFlightRules.shouldSkip(config.modelId, status, flight, alive, now)) {
+                            loadingModelId = null
+                            loadInFlight.set(false)
+                            return@withLoadFlightLock false
+                        }
+                        loadingModelId = config.modelId
+                        loadInFlight.set(true)
+                        LocalModelStore.writeLoadFlight(
+                            app,
+                            LoadFlight(
+                                modelId = config.modelId,
+                                phase = "pending",
+                                startedAt = now,
+                                updatedAt = now,
+                            ),
+                        )
+                        true
+                    }
+                    if (!proceed) return@runCatching
+                    try {
+                        ensureServiceReady(app)
+                        val loadIntent = Intent(app, LocalLlmService::class.java)
+                            .setAction(LocalLlmService.ACTION_LOAD)
+                            .putExtra(LocalLlmService.EXTRA_LOAD_CONFIG, config.toJson().toString())
+                        if (LocalModelStore.isServiceReady(app)) {
+                            app.startService(loadIntent)
+                        } else {
+                            ContextCompat.startForegroundService(app, loadIntent)
+                        }
+                    } finally {
+                        loadInFlight.set(false)
+                        loadingModelId = null
+                    }
+                }
             }
         }
+
+    /** Starts `:local_llm` once via startForegroundService and waits for its ready marker. */
+    private suspend fun ensureServiceReady(app: Context) {
+        if (LocalModelStore.isServiceReady(app)) return
+        val startIntent = Intent(app, LocalLlmService::class.java)
+            .setAction(LocalLlmService.ACTION_START)
+        runCatching { ContextCompat.startForegroundService(app, startIntent) }
+        val deadline = System.currentTimeMillis() + LocalLoadTimeouts.SERVICE_READY_TIMEOUT_MS
+        while (System.currentTimeMillis() < deadline) {
+            if (LocalModelStore.isServiceReady(app)) return
+            delay(50)
+        }
+    }
 
     suspend fun reloadLast(context: Context): Result<Unit> {
         val app = context.applicationContext

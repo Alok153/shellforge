@@ -58,6 +58,7 @@ import com.termfold.app.R
 import com.termfold.app.adb.AdbController
 import com.termfold.app.crash.AndroidTestBridge
 import com.termfold.app.crash.CrashReportStore
+import com.termfold.app.core.CustomProviders
 import com.termfold.app.core.DefaultSession
 import com.termfold.app.core.EnvVault
 import com.termfold.app.core.FreeAgentsCatalog
@@ -115,6 +116,9 @@ fun SettingsScreen(
     LaunchedEffect(reloadKey) {
         uiState.envValues = withContext(Dispatchers.IO) {
             runCatching { EnvVault.load(rootfs) }.getOrDefault(emptyMap())
+        }
+        uiState.customProviderCount = withContext(Dispatchers.IO) {
+            runCatching { CustomProviders.load(context).size }.getOrDefault(0)
         }
     }
 
@@ -246,7 +250,7 @@ fun SettingsScreen(
                     SettingsAccordion(
                         icon = TermFoldIcons.Key,
                         title = stringResource(R.string.env_title),
-                        subtitle = apiKeysSubtitle(uiState.envValues),
+                        subtitle = apiKeysSubtitle(uiState.envValues, uiState.customProviderCount),
                         expanded = uiState.apiKeysExpanded,
                         onToggle = { uiState.apiKeysExpanded = !uiState.apiKeysExpanded },
                     ) {
@@ -254,6 +258,7 @@ fun SettingsScreen(
                             reloadKey = reloadKey,
                             embedded = true,
                             onValuesChanged = { uiState.envValues = it },
+                            onProviderCountChanged = { uiState.customProviderCount = it },
                         )
                     }
                 }
@@ -525,13 +530,18 @@ fun SettingsScreen(
 }
 
 @Composable
-private fun apiKeysSubtitle(values: Map<String, String>?): String {
+private fun apiKeysSubtitle(values: Map<String, String>?, customCount: Int = 0): String {
     if (values == null) return stringResource(R.string.settings_status_loading)
     val set = EnvVault.known.count { values[it.key].orEmpty().isNotBlank() }
-    return if (set == 0) {
-        stringResource(R.string.settings_api_keys_none)
-    } else {
-        stringResource(R.string.settings_api_keys_subtitle, set, EnvVault.known.size)
+    return when {
+        set == 0 && customCount == 0 -> stringResource(R.string.settings_api_keys_none)
+        customCount > 0 -> stringResource(
+            R.string.settings_api_keys_subtitle_custom,
+            set,
+            EnvVault.known.size,
+            customCount,
+        )
+        else -> stringResource(R.string.settings_api_keys_subtitle, set, EnvVault.known.size)
     }
 }
 

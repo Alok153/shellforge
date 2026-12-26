@@ -89,6 +89,9 @@ class LocalLlmService : Service() {
 
     private var runtimeStarted: Boolean = false
 
+    /** Strict single-flight admission shared by startup auto-load, UI and duplicate intents. */
+    private val loadGate = LocalSingleFlightGate()
+
     private val statusWriteLock = Any()
 
     private val openAiHandler: LocalOpenAiHandler by lazy {
@@ -133,6 +136,9 @@ class LocalLlmService : Service() {
             runtimeStarted = true
             applyServerConfig(serverConfig)
         }
+        // The engine manager and HTTP/config plumbing exist before this marker appears, so the
+        // main-process client can safely send exactly one ACTION_LOAD right after it is ready.
+        LocalModelStore.writeServiceReady(this)
         startRefreshLoop()
     }
 
@@ -142,6 +148,19 @@ class LocalLlmService : Service() {
             var lastNotificationKey = ""
             while (isActive) {
                 runCatching {
+                    if (phase == "loading") {
+                        val loadingId = pendingConfig?.modelId ?: engineManager.currentConfig?.modelId
+                        if (loadingId != null) {
+                            val rss = runCatching { PreflightGuard.currentRssMb() }.getOrNull()
+                            val cpuMs = runCatching {
+                                android.os.Process.getElapsedCpuTime()
+                            }.getOrNull()
+                            loadGate.noteProgress(loadingId, rss, cpuMs)
+                            if (loadGate.isTimedOut(loadingId)) {
+                                handleLoadTimeout(loadingId)
+                            }
+                        }
+                    }
                     if (!exitWhenIdle && !userRequestedUnload && !unloadRequested && phase == "loaded") {
                         // The main process may have written the optimistic manual-unload snapshot
                         // before/besides the IPC intent. Honor it here so the status/UI can never
@@ -188,6 +207,7 @@ class LocalLlmService : Service() {
         }
         ensureRuntimeStarted()
         when (action) {
+            ACTION_START -> publishStatusNow()
             ACTION_LOAD -> {
                 val raw = intent.getStringExtra(EXTRA_LOAD_CONFIG)
                 val config = runCatching { LoadConfig.fromJson(JSONObject(raw ?: "")) }.getOrNull()
@@ -230,6 +250,7 @@ class LocalLlmService : Service() {
             persistStatus(currentStatus())
         }
         LocalModelStore.clearActiveMarker(this)
+        LocalModelStore.clearServiceReady(this)
         runCatching { ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE) }
         foregroundStarted = false
         runCatching { Notifier.cancelAllLocalModels(this) }
@@ -272,7 +293,27 @@ class LocalLlmService : Service() {
     }
 
     private fun handleLoad(config: LoadConfig) {
+        val admission = loadGate.tryStart(config.modelId)
+        if (admission == LoadAdmission.DUPLICATE_LOADING) {
+            // Startup auto-load, UI bind/resume and system redelivery can all enqueue the same
+            // model. Ignore duplicates without touching operationToken so a slow OpenCL upload is
+            // never cancelled/restarted.
+            publishStatusNow()
+            return
+        }
+        if (admission == LoadAdmission.DUPLICATE_LOADED) {
+            val current = engineManager.currentConfig ?: pendingConfig
+            if (phase == "loaded" && current?.modelId == config.modelId) {
+                publishStatusNow()
+                return
+            }
+            // Gate recorded a loaded id while the service is not actually loaded (for example
+            // after a process/status reset): re-admit the explicit load cleanly.
+            loadGate.cancelPending()
+            if (loadGate.tryStart(config.modelId) != LoadAdmission.START) return
+        }
         val token = ++operationToken
+        val startedAt = System.currentTimeMillis()
         unloadRequested = false
         userRequestedUnload = false
         nativeReleased = false
@@ -282,6 +323,7 @@ class LocalLlmService : Service() {
         lastError = null
         cachedStats = null
         phase = "loading"
+        updateLoadFlight(config.modelId, "loading", startedAt)
         // A new load/reload immediately supersedes any stale "Local model stopped" alert.
         Notifier.cancelLocalModelStopped(this)
         startRefreshLoop()
@@ -292,11 +334,20 @@ class LocalLlmService : Service() {
                 try {
                     engineManager.load(config)
                     if (token == operationToken) {
+                        // Publish phase=loaded before releasing single-flight state so a duplicate
+                        // intent arriving in between is ignored as DUPLICATE_LOADING instead of
+                        // being mistaken for an unloaded engine and restarting.
                         LocalModelStore.saveLastLoad(this@LocalLlmService, config)
                         cachedStats = runCatching { engineManager.memoryStats() }.getOrNull()
                         lastError = null
                         phase = "loaded"
+                        updateLoadFlight(config.modelId, "loaded", startedAt)
                         Notifier.cancelLocalModelStopped(this@LocalLlmService)
+                        loadGate.markLoaded(config.modelId)
+                    } else {
+                        // Timed out or superseded while the native load was finishing: free the
+                        // now-unwanted model instead of leaving stale GPU/CPU memory resident.
+                        runCatching { engineManager.unload() }
                     }
                 } catch (t: Throwable) {
                     runCatching { engineManager.unload() }
@@ -321,11 +372,82 @@ class LocalLlmService : Service() {
                         }.ifBlank { null }
                         lastError = LocalLlmErrors.withDiagnostics(base, fallback)
                         phase = "error"
+                        updateLoadFlight(config.modelId, "error", startedAt, lastError?.message)
+                        loadGate.markFailed(config.modelId)
                     }
                 }
                 if (token == operationToken) publishStatusNow()
             }
         }
+    }
+
+    private fun updateLoadFlight(
+        modelId: String,
+        flightPhase: String,
+        startedAt: Long,
+        detail: String? = null,
+    ) {
+        runCatching {
+            LocalModelStore.withLoadFlightLock(this) {
+                val previous = LocalModelStore.readLoadFlight(this)
+                val started = if (
+                    previous?.modelId == modelId && previous.startedAt > 0L
+                ) {
+                    previous.startedAt
+                } else {
+                    startedAt
+                }
+                LocalModelStore.writeLoadFlight(
+                    this,
+                    LoadFlight(
+                        modelId = modelId,
+                        phase = flightPhase,
+                        startedAt = started,
+                        updatedAt = System.currentTimeMillis(),
+                        detail = detail,
+                    ),
+                )
+            }
+        }
+    }
+
+    /**
+     * Generous inactivity timeout for a stalled load: after 90s with neither RSS nor CPU-time
+     * progress, move cleanly to `error` with diagnostics instead of waiting forever or silently
+     * restarting the service. A superseding/slow load completion is cleaned up by handleLoad().
+     */
+    private fun handleLoadTimeout(modelId: String) {
+        val config = pendingConfig ?: engineManager.currentConfig
+        if (config == null || config.modelId != modelId) return
+        val elapsedMs = loadGate.elapsedMs(modelId)
+        val sinceProgressMs = loadGate.sinceProgressMs(modelId)
+        val snapshot = loadGate.snapshot()
+        operationToken++
+        cachedStats = null
+        val name = config.modelName.ifBlank { config.modelId }
+        val summary = getString(R.string.local_models_load_summary, name)
+        val details = buildString {
+            append("Load inactivity timeout after ")
+            append((elapsedMs / 1000L).coerceAtLeast(0L)).append("s")
+            append(" (no progress for ")
+            append((sinceProgressMs / 1000L).coerceAtLeast(0L)).append("s")
+            append("; limit ")
+            append(LocalLoadTimeouts.LOAD_TIMEOUT_MS / 1000L).append("s)")
+            append(" · phase=loading")
+            append(" · engine=").append(config.engine.apiLabel)
+            append(" · backend=").append(config.backend.label)
+            append(" · rss=").append(String.format(Locale.US, "%.1f", snapshot.lastRssMb)).append(" MB")
+            append(" · mmproj=").append(LocalRuntimeDiagnostics.mmprojStatus(config) ?: "deferred")
+            OpenClProgramCache.diagnosticLine()?.let { append(" · opencl_cache=").append(it) }
+        }
+        lastError = LocalLlmErrors.withDiagnostics(
+            LocalLlmError(summary = summary, reason = LocalLlmErrors.TIMEOUT_REASON),
+            details,
+        )
+        phase = "error"
+        updateLoadFlight(modelId, "error", System.currentTimeMillis(), lastError?.message)
+        loadGate.markFailed(modelId)
+        publishStatusNow()
     }
 
     private fun handleReload() {
@@ -351,6 +473,8 @@ class LocalLlmService : Service() {
         // same lock in handleLoad().
         if (synchronized(statusWriteLock) { manualUnloadComplete }) return
         val token = ++operationToken
+        loadGate.cancelPending()
+        runCatching { LocalModelStore.clearLoadFlight(this) }
         unloadRequested = true
         userRequestedUnload = true
         // Report Stopped immediately (not a transitional phase): ACTIVE MODEL and /health must
@@ -531,6 +655,18 @@ class LocalLlmService : Service() {
             backendNote = backendNote,
             backendReason = backendReason,
             systemInfo = stats?.systemInfo?.takeIf { it.isNotBlank() },
+            mmprojStatus = stats?.mmprojStatus?.takeIf { it.isNotBlank() }
+                ?: if (phase != "stopped" && phase != "unloading") {
+                    LocalRuntimeDiagnostics.mmprojStatus(config)
+                } else {
+                    null
+                },
+            openClCache = stats?.openClCache?.takeIf { it.isNotBlank() }
+                ?: if (phase != "stopped" && phase != "unloading") {
+                    OpenClProgramCache.diagnosticLine()
+                } else {
+                    null
+                },
             moeStreaming = config?.moeStreaming ?: false,
             error = lastError?.message,
             errorDetails = lastError?.details?.takeIf { it.isNotBlank() },
@@ -711,6 +847,7 @@ class LocalLlmService : Service() {
     companion object {
         const val EXTRA_LOAD_CONFIG = "load_config"
         const val EXTRA_SERVER_CONFIG = "server_config"
+        const val ACTION_START = "com.termfold.app.action.LOCAL_LLM_START"
         const val ACTION_LOAD = "com.termfold.app.action.LOCAL_LLM_LOAD"
         const val ACTION_CONFIGURE_SERVER = "com.termfold.app.action.LOCAL_LLM_CONFIGURE_SERVER"
         const val ACTION_LOAD_LAST = "com.termfold.app.action.LOCAL_LLM_LOAD_LAST"

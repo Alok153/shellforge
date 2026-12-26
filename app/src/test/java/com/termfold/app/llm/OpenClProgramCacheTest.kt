@@ -16,12 +16,14 @@ class OpenClProgramCacheTest {
         assertTrue(env.containsKey("GGML_OPENCL_CACHE_DIR"))
         assertTrue(env.containsKey("CL_CACHE_DIR"))
         assertTrue(env.containsKey("XDG_CACHE_HOME"))
+        assertTrue(env.containsKey("TMPDIR"))
         assertEquals(
             setOf(
                 "GGML_OPENCL_KERNEL_CACHE_DIR",
                 "GGML_OPENCL_CACHE_DIR",
                 "CL_CACHE_DIR",
                 "XDG_CACHE_HOME",
+                "TMPDIR",
             ),
             OpenClProgramCache.CACHE_ENV_KEYS.toSet(),
         )
