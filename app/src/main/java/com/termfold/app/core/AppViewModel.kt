@@ -264,6 +264,26 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    /**
+     * Registers an already-created directory under `~/projects` (for example one created while
+     * saving a Chat code block) as a Workbench project and returns its folder id.
+     */
+    fun registerProjectDir(dir: java.io.File, onReady: (String) -> Unit = {}) {
+        val existing = folders.value.folders.firstOrNull {
+            java.io.File(it.path).absolutePath == dir.absolutePath
+        }
+        if (existing != null) {
+            onReady(existing.id)
+            return
+        }
+        viewModelScope.launch {
+            if (!dir.isDirectory) {
+                withContext(Dispatchers.IO) { dir.mkdirs() }
+            }
+            onReady(addProject(dir, dir.name))
+        }
+    }
+
     /** Clones a git repository into a new project, reporting progress through [job]. */
     fun cloneProject(url: String, name: String) {
         val app = getApplication<Application>()
@@ -493,6 +513,50 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             store.update { data ->
                 data.copy(defaultSessions = DefaultSessions.restoreMissing(data.defaultSessions))
+            }
+        }
+    }
+
+    /** Rewrites local OpenCode/Pi launcher templates and existing project sessions on model switch. */
+    fun syncLocalWiringPresets(modelId: String) {
+        if (modelId.isBlank()) return
+        val presets = com.termfold.app.llm.LocalWiring.presets(modelId).associateBy { it.name }
+        viewModelScope.launch {
+            store.update { data ->
+                val defaults = com.termfold.app.llm.LocalWiring.syncLauncherCommands(
+                    data.defaultSessions,
+                    modelId,
+                )
+                val folders = data.folders.map { folder ->
+                    var changed = false
+                    val sessions = folder.sessions.mapNotNull { session ->
+                        val command = session.command.trim()
+                        if (session.name.equals("Free-Pi · Local", ignoreCase = true) &&
+                            (command.contains(com.termfold.app.llm.LocalWiring.PROVIDER_ID, ignoreCase = true) ||
+                                command.contains("free-pi", ignoreCase = true))
+                        ) {
+                            changed = true
+                            return@mapNotNull null
+                        }
+                        val preset = presets[session.name]
+                        if (preset != null &&
+                            (command.contains(com.termfold.app.llm.LocalWiring.PROVIDER_ID) ||
+                                command.contains(com.termfold.app.llm.LocalWiring.ENV_OPENCODE_CONFIG)) &&
+                            session.command != preset.command
+                        ) {
+                            changed = true
+                            session.copy(command = preset.command)
+                        } else {
+                            session
+                        }
+                    }
+                    if (changed) folder.copy(sessions = sessions) else folder
+                }
+                if (defaults == data.defaultSessions && folders == data.folders) {
+                    data
+                } else {
+                    data.copy(defaultSessions = defaults, folders = folders)
+                }
             }
         }
     }

@@ -36,7 +36,7 @@ class BubbleActivity : TermFoldActivity() {
         }
         setContent {
             TermFoldTheme {
-                TermFoldRoot(viewModel)
+                AppRoot(viewModel)
             }
         }
     }

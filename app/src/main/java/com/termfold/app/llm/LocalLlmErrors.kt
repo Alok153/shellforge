@@ -17,6 +17,11 @@ import javax.net.ssl.SSLException
  * Raw `Throwable.message`, stack traces and internal package/class names never belong in
  * [summary] or [reason]. [details] is passed through [LocalLlmErrors] before it reaches the UI.
  */
+/** Throwable that carries multi-line technical diagnostics for the Details sheet. */
+interface DiagnosticThrowable {
+    val diagnostics: String
+}
+
 data class LocalLlmError(
     val summary: String,
     val reason: String = "",
@@ -71,6 +76,10 @@ object LocalLlmErrors {
     const val GPU_REASON =
         "The GPU/OpenCL runtime could not start. Try the CPU backend or reload the model."
     const val INVALID_REASON = "The model file, configuration, or request is not valid."
+    const val CONTEXT_REASON =
+        "The request exceeded the loaded model's context window (maxNumTokens / OUT_OF_RANGE). Reduce context or start a new session."
+    const val GENERATION_TIMEOUT_REASON =
+        "Local generation timed out before completing. Try a smaller prompt or a longer client timeout."
     const val UNSUPPORTED_REASON = "That input or option is not supported by the selected model."
     const val STORAGE_FULL_REASON = "There is not enough free storage space to complete this action."
     const val IO_REASON = "The file or storage operation could not be completed."
@@ -93,6 +102,8 @@ object LocalLlmErrors {
         MNN_CONFIG_REASON,
         GPU_REASON,
         INVALID_REASON,
+        CONTEXT_REASON,
+        GENERATION_TIMEOUT_REASON,
         UNSUPPORTED_REASON,
         STORAGE_FULL_REASON,
         IO_REASON,
@@ -127,7 +138,10 @@ object LocalLlmErrors {
         fallbackReason: String = GENERIC_REASON,
     ): LocalLlmError {
         val cleanSummary = sanitizeText(summary).ifBlank { SUMMARY_GENERIC }
-        val reason = reasonForThrowable(throwable, fallbackReason)
+        var reason = reasonForThrowable(throwable, fallbackReason)
+        if (reason == GENERIC_REASON && fallbackReason == GENERIC_REASON) {
+            reason = genericReasonWithNativeCause(throwable)
+        }
         val details = throwableDetails(throwable)
             .ifBlank { sanitizeDetails(throwable?.message) }
             .ifBlank { NO_DIAGNOSTICS }
@@ -334,6 +348,19 @@ object LocalLlmErrors {
                 lower.contains("disk full") ||
                 lower.contains("insufficient storage") -> STORAGE_FULL_REASON
 
+            lower.contains("maxnumtokens") ||
+                lower.contains("max_num_tokens") ||
+                lower.contains("out_of_range") ||
+                lower.contains("out of range") ||
+                ((lower.contains("context") || lower.contains("token")) &&
+                    (lower.contains("exceed") || lower.contains("limit") ||
+                        lower.contains("too long") || lower.contains("too many") ||
+                        lower.contains("sequence length"))) -> CONTEXT_REASON
+
+            (lower.contains("timed out") || lower.contains("timeout")) &&
+                (lower.contains("generat") || lower.contains("prefill") || lower.contains("decode")) ->
+                GENERATION_TIMEOUT_REASON
+
             lower.contains("invalid json") ||
                 lower.contains("json parser") ||
                 lower.contains("malformed") ||
@@ -397,6 +424,25 @@ object LocalLlmErrors {
         }
     }
 
+    private fun genericReasonWithNativeCause(throwable: Throwable?): String {
+        if (throwable == null) return GENERIC_REASON
+        val seen = Collections.newSetFromMap(IdentityHashMap<Throwable, Boolean>())
+        var current: Throwable? = throwable
+        var depth = 0
+        while (current != null && depth < 8 && seen.add(current)) {
+            val message = sanitizeText(current.message)
+            if (message.isNotBlank() &&
+                !message.contains("generation failed", ignoreCase = true) &&
+                !message.contains("reported an error", ignoreCase = true)
+            ) {
+                return "The local engine reported: $message"
+            }
+            current = current.cause
+            depth++
+        }
+        return GENERIC_REASON
+    }
+
     private fun reasonForThrowable(throwable: Throwable?, fallbackReason: String): String {
         if (throwable == null) return fallbackReason
         val seen = Collections.newSetFromMap(IdentityHashMap<Throwable, Boolean>())
@@ -426,7 +472,18 @@ object LocalLlmErrors {
             current = current.cause
             depth++
         }
-        return lines.joinToString("\n").take(MAX_DETAILS_CHARS)
+        val base = lines.joinToString("\n")
+        val extra = if (throwable is DiagnosticThrowable) {
+            sanitizeDetails(throwable.diagnostics)
+        } else {
+            ""
+        }
+        val combined = if (extra.isNotBlank()) {
+            if (base.isNotBlank()) "$base\n$extra" else extra
+        } else {
+            base
+        }
+        return combined.take(MAX_DETAILS_CHARS)
     }
 
     private fun throwableLabel(t: Throwable): String = when (t) {
@@ -475,14 +532,23 @@ object LocalLlmErrors {
 
 /** Sanitized copy of a status read from disk or passed across process boundaries. */
 fun EngineStatus.sanitized(): EngineStatus {
-    if (error == null && errorDetails == null && serverError == null && serverErrorDetails == null) {
+    if (error == null && errorDetails == null && generationError == null &&
+        generationErrorDetails == null && serverError == null && serverErrorDetails == null
+    ) {
         return this
     }
     val errorReport = LocalLlmErrors.fromStored(error, errorDetails, LocalLlmErrors.SUMMARY_LOAD)
+    val generationReport = LocalLlmErrors.fromStored(
+        generationError,
+        generationErrorDetails,
+        "Local generation failed.",
+    )
     val serverReport = LocalLlmErrors.fromStored(serverError, serverErrorDetails, LocalLlmErrors.SUMMARY_SERVER)
     return copy(
         error = errorReport?.message,
         errorDetails = errorReport?.details?.takeIf { it.isNotBlank() },
+        generationError = generationReport?.message,
+        generationErrorDetails = generationReport?.details?.takeIf { it.isNotBlank() },
         serverError = serverReport?.message,
         serverErrorDetails = serverReport?.details?.takeIf { it.isNotBlank() },
     )

@@ -140,16 +140,18 @@ class HuggingFaceCatalogTest {
     }
 
     @Test
-    fun `litert entry keeps only litertlm files and builds real size variants`() {
+    fun `litert entry keeps only litertlm files and builds base and GPU MTP variants`() {
         val entry = HuggingFaceCatalog.entryFor(
             HuggingFaceCatalog.AUTHOR_LITERT,
             detail(
-                "litert-community/Gemma-4-E2B-it",
+                "litert-community/Gemma-4-E4B-it",
                 listOf(
                     "README.md" to 1200L,
                     ".gitattributes" to 100L,
-                    "gemma-4-E2B-it-int4.litertlm" to 3_100_000_000L,
-                    "gemma-4-E2B-it-int4-Web.litertlm" to 2_900_000_000L,
+                    "gemma-4-E4B-it-gpu.litertlm" to 3_357_796_980L,
+                    "gemma-4-E4B-it-web.litertlm" to 2_900_000_000L,
+                    "gemma-4-E4B-it.litertlm" to 3_486_040_064L,
+                    "gemma-4-E4B-it-web.task" to 2_000_000_000L,
                     "legacy.task" to 2_000_000_000L,
                     "legacy.tflite" to 1_000L,
                 ),
@@ -161,16 +163,36 @@ class HuggingFaceCatalogTest {
         assertEquals(EngineKind.LITERT_LM, entry.engine)
         assertEquals(2, entry.variants.size)
         assertTrue(entry.variants.all { variant -> variant.files.all { it.relativePath.endsWith(".litertlm") } })
-        assertTrue(entry.variants.any { it.files.single().sizeBytes == 3_100_000_000L })
-        assertTrue(entry.variants.any { it.files.single().sizeBytes == 2_900_000_000L })
-        assertTrue(entry.variants.any { it.label.contains("Web", ignoreCase = true) })
-        assertTrue(entry.variants.any { it.label.contains("int4", ignoreCase = true) })
+        assertTrue(entry.variants.none { variant ->
+            variant.files.any { file ->
+                val lower = file.relativePath.lowercase()
+                lower.endsWith("-web.litertlm") || lower.endsWith(".task")
+            }
+        })
+
+        // Default base package comes first with the exact base filename.
+        val base = entry.variants[0]
+        assertEquals("gemma-4-E4B-it.litertlm", base.files.single().relativePath)
+        assertEquals(3_486_040_064L, base.files.single().sizeBytes)
+        assertEquals("LiteRT-LM (base)", base.label)
+
+        // GPU flavor is exposed as a distinct GPU (MTP) picker entry.
+        val gpu = entry.variants[1]
+        assertEquals("gemma-4-E4B-it-gpu.litertlm", gpu.files.single().relativePath)
+        assertEquals(3_357_796_980L, gpu.files.single().sizeBytes)
+        assertEquals("GPU (MTP)", gpu.label)
+        assertTrue(gpu.note.contains("gpu", ignoreCase = true))
+
         assertTrue(entry.supportsVision)
-        assertEquals("Gemma 4 E2B it", entry.name)
+        assertEquals("Gemma 4 E4B it", entry.name)
         assertTrue(entry.id.startsWith("hf-litert-"))
         assertTrue(entry.id.length < 64)
+        assertEquals(16384, entry.defaultContext)
+        assertEquals(32768, entry.maxContext)
         assertTrue(entry.sourceUrl.startsWith("https://huggingface.co/litert-community/"))
         assertTrue(entry.variants.all { variant -> variant.files.single().url.startsWith("https://huggingface.co/litert-community/") })
+        // The stray +mmproj chip must not come back on LiteRT-LM cards.
+        assertFalse(entry.tags.any { it.contains("mmproj", ignoreCase = true) })
     }
 
     @Test

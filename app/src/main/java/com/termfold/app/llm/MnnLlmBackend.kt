@@ -9,7 +9,67 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
+import org.json.JSONObject
 import java.io.File
+
+/** Zero-copy POSIX symlink layout for the app-private MNN runtime config directory. */
+object MnnRuntimeLayout {
+    /**
+     * Links every regular sibling file in [modelDir] except `config.json` into [runtimeDir]
+     * using POSIX symlinks (`android.system.Os.symlink` on Android; NIO fallback on JVM tests).
+     * Returns the linked filenames in sorted order.
+     */
+    fun prepareSymlinks(
+        modelDir: File,
+        runtimeDir: File,
+        linker: (targetPath: String, linkPath: String) -> Unit = ::defaultSymlink,
+    ): List<String> {
+        runtimeDir.mkdirs()
+        val sources = modelDir.listFiles()
+            ?.filter { it.isFile && it.name != "config.json" }
+            ?.sortedBy { it.name }
+            .orEmpty()
+        val wanted = sources.map { it.name }.toSet()
+        // Drop stale links left over from a previous model revision.
+        runtimeDir.listFiles()?.forEach { existing ->
+            if (existing.name != "config.json" && existing.name !in wanted) {
+                runCatching { existing.delete() }
+            }
+        }
+        val linked = ArrayList<String>()
+        for (source in sources) {
+            val link = File(runtimeDir, source.name)
+            if (link.exists() || java.nio.file.Files.isSymbolicLink(link.toPath())) {
+                val matches = runCatching {
+                    java.nio.file.Files.readSymbolicLink(link.toPath()).toString() == source.absolutePath
+                }.getOrDefault(false)
+                if (matches) {
+                    linked += source.name
+                    continue
+                }
+                runCatching { link.delete() }
+            }
+            linker(source.absolutePath, link.absolutePath)
+            linked += source.name
+        }
+        return linked
+    }
+
+    private fun defaultSymlink(targetPath: String, linkPath: String) {
+        val osResult = runCatching { android.system.Os.symlink(targetPath, linkPath) }
+        if (osResult.isSuccess) return
+        val androidFailure = osResult.exceptionOrNull()
+        try {
+            java.nio.file.Files.createSymbolicLink(
+                java.nio.file.Paths.get(linkPath),
+                java.nio.file.Paths.get(targetPath),
+            )
+        } catch (nio: Throwable) {
+            // On Android, surface the real Os.symlink error (permission/filesystem) instead of NIO.
+            throw androidFailure ?: nio
+        }
+    }
+}
 
 /**
  * Alibaba MNN-LLM backend for `.mnn` model directories carrying `llm_config.json`.
@@ -19,7 +79,9 @@ import java.io.File
  * drains its streamed UTF-8 output through the shared native queue. GPU/Hybrid choices request
  * the OpenCL backend and fall back to CPU with an honest note when no OpenCL runtime exists.
  */
-class MnnLlmBackend : LocalEngineBackend {
+class MnnLlmBackend(
+    private val appCacheDir: File? = null,
+) : LocalEngineBackend {
 
     override val engine: EngineKind = EngineKind.MNN
 
@@ -51,11 +113,24 @@ class MnnLlmBackend : LocalEngineBackend {
             unload()
             val dir = File(config.modelPath)
             if (!dir.isDirectory) {
-                throw IllegalStateException("MNN model directory not found: ${config.modelPath}")
+                val details = MnnDiagnostics.failureDetails(
+                    modelDir = dir,
+                    reason = "MNN model directory not found: ${config.modelPath}",
+                    includeLogcat = false,
+                )
+                throw MnnLoadException("MNN model directory not found: ${config.modelPath}", details)
             }
-            val baseConfigFile = File(dir, "llm_config.json")
-            if (!baseConfigFile.isFile) {
-                throw IllegalStateException("MNN model folder is missing llm_config.json: ${config.modelPath}")
+            val validation = MnnBundleValidator.validate(dir)
+            if (!validation.valid) {
+                val details = MnnDiagnostics.failureDetails(
+                    modelDir = dir,
+                    reason = validation.summary,
+                    includeLogcat = true,
+                )
+                throw MnnLoadException(
+                    "MNN model folder is incomplete: ${validation.summary}",
+                    details,
+                )
             }
             val wantsOpenCl = config.backend == BackendPreference.GPU ||
                 config.backend == BackendPreference.HYBRID
@@ -65,17 +140,91 @@ class MnnLlmBackend : LocalEngineBackend {
             } else {
                 config
             }
-            val baseJson = runCatching { baseConfigFile.readText() }.getOrNull()
-            val mergedJson = MnnConfigBuilder.buildJson(effective, baseJson)
+            val cacheRoot = appCacheDir ?: File(System.getProperty("java.io.tmpdir") ?: "/tmp")
+            val modelKey = LocalModelStore.sanitize(config.modelId.ifBlank { dir.name })
+            val runtimeDir = File(File(cacheRoot, "mnn_runtime"), modelKey).apply { mkdirs() }
+            val tmpDir = File(File(cacheRoot, "mnn_tmp"), modelKey).apply { mkdirs() }
+
+            // Symlink every sibling file (model, weight, tokenizer.mtok, llm_config.json, ...)
+            // into the app-private runtime directory except config.json, which we write fresh.
+            // Symlinks are zero-copy POSIX links, so large .mnn/.weight files are not duplicated.
+            runCatching {
+                MnnRuntimeLayout.prepareSymlinks(modelDir = dir, runtimeDir = runtimeDir)
+            }.onFailure { error ->
+                val details = MnnDiagnostics.failureDetails(
+                    modelDir = dir,
+                    runtimeDir = runtimeDir,
+                    reason = "Could not create MNN runtime symlinks: ${error.message}",
+                    includeLogcat = true,
+                )
+                throw MnnLoadException(
+                    "MNN could not prepare runtime directory: ${error.javaClass.simpleName}",
+                    details,
+                    error,
+                )
+            }
+
+            // Merge the bundle's original config.json (and llm_config.json only as fill-in
+            // defaults) then override only tmp_path/backend_type/precision/use_mmap so model
+            // path fields such as llm_model/llm_weight/llm_config/tokenizer_file stay intact.
+            val configJson = runCatching { JSONObject(validation.configFile.readText()) }.getOrNull()
+            val llmJson = runCatching { JSONObject(validation.llmConfigFile.readText()) }.getOrNull()
+            val base = JSONObject()
+            llmJson?.keys()?.forEach { key -> base.put(key, llmJson.opt(key)) }
+            configJson?.keys()?.forEach { key -> base.put(key, configJson.opt(key)) }
+            val runtimeJson = MnnConfigBuilder.buildRuntime(
+                config = effective,
+                baseConfigJson = base.toString(),
+                validation = validation,
+                runtimeDir = runtimeDir,
+                tmpDir = tmpDir,
+            )
+            val runtimeText = runtimeJson.toString(2)
+            val runtimeConfigFile = MnnConfigBuilder.runtimeConfigFile(runtimeDir)
+            runCatching {
+                LocalModelStore.writeTextAtomic(runtimeConfigFile, runtimeText)
+            }.getOrElse { error ->
+                val details = MnnDiagnostics.failureDetails(
+                    modelDir = dir,
+                    runtimeDir = runtimeDir,
+                    reason = "Could not write MNN runtime config: ${runtimeConfigFile.absolutePath}",
+                    generatedConfig = runtimeText,
+                    includeLogcat = true,
+                )
+                throw MnnLoadException(
+                    "MNN could not write runtime config: ${error.javaClass.simpleName}",
+                    details,
+                    error,
+                )
+            }
             val h = try {
-                MnnBridge.nativeLoad(dir.absolutePath, mergedJson)
+                // Pass the exact runtime config.json file path (never the directory) so MNN
+                // createLLM reads config.json and resolves sibling paths via the symlinks.
+                MnnBridge.nativeLoad(runtimeConfigFile.absolutePath, runtimeText)
             } catch (t: Throwable) {
-                throw IllegalStateException(
-                    LocalLlmErrors.fromThrowable(t, "MNN could not load the model.").message,
+                val details = MnnDiagnostics.failureDetails(
+                    modelDir = dir,
+                    runtimeDir = runtimeDir,
+                    reason = t.message,
+                    generatedConfig = runtimeText,
+                    includeLogcat = true,
+                )
+                throw MnnLoadException(
+                    "MNN could not load the model: ${t.javaClass.simpleName}",
+                    details,
                     t,
                 )
             }
-            if (h == 0L) throw IllegalStateException("MNN returned an empty model handle")
+            if (h == 0L) {
+                val details = MnnDiagnostics.failureDetails(
+                    modelDir = dir,
+                    runtimeDir = runtimeDir,
+                    reason = "MNN returned an empty model handle",
+                    generatedConfig = runtimeText,
+                    includeLogcat = true,
+                )
+                throw MnnLoadException("MNN load failed: empty model handle", details)
+            }
             synchronized(lock) {
                 handle = h
                 loaded = effective
@@ -126,7 +275,13 @@ class MnnLlmBackend : LocalEngineBackend {
         if (request.imagesBase64.isNotEmpty()) {
             throw IllegalArgumentException("MNN Local Models accepts text/code input only")
         }
-        val adapted = OpenAiProtocol.adaptMessages(request)
+        val modelHint = listOfNotNull(
+            request.model,
+            loaded?.modelName,
+            loaded?.modelId,
+            loaded?.modelPath,
+        ).joinToString(" ")
+        val adapted = OpenAiProtocol.adaptMessages(request, modelHint)
         val roles = adapted.map {
             when (it.role) {
                 "assistant" -> "assistant"
@@ -155,8 +310,7 @@ class MnnLlmBackend : LocalEngineBackend {
             )
         }
 
-        var firstChunkNs = 0L
-        var emitted = 0L
+        val decodeMeter = DecodeRateMeter()
         var cancelledByFlow = false
         try {
             while (true) {
@@ -168,23 +322,19 @@ class MnnLlmBackend : LocalEngineBackend {
                 val bytes = MnnBridge.nativeNext(h, 200L) ?: break
                 if (bytes.isEmpty()) continue
                 val now = System.nanoTime()
-                if (firstChunkNs == 0L) {
-                    firstChunkNs = now
-                    val prefillSec = (firstChunkNs - turnStartNs) / 1_000_000_000.0
+                val tokenCount = decodeMeter.tokenCount + 1L
+                if (tokenCount == 1L) {
+                    val prefillSec = (now - turnStartNs) / 1_000_000_000.0
                     if (prefillSec > 0.01) {
                         prefillTokensPerSec = estimatedPromptTokens / prefillSec
                     }
                 }
-                val text = String(bytes, Charsets.UTF_8)
-                emitted++
-                val decodeSec = (now - firstChunkNs) / 1_000_000_000.0
-                if (decodeSec > 0.05 && emitted > 1) {
-                    decodeTokensPerSec = (emitted - 1) / decodeSec
-                    tokensPerSec = decodeTokensPerSec
-                } else if (emitted > 0) {
-                    val totalSec = (now - turnStartNs) / 1_000_000_000.0
-                    if (totalSec > 0.05) tokensPerSec = emitted / totalSec
+                val rate = decodeMeter.onToken(now)
+                if (rate > 0.0) {
+                    decodeTokensPerSec = rate
+                    tokensPerSec = rate
                 }
+                val text = String(bytes, Charsets.UTF_8)
                 emit(text)
             }
             val error = MnnBridge.nativeLastError(h)

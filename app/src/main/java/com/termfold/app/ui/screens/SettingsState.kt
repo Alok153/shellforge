@@ -26,6 +26,8 @@ enum class SettingsPage {
     LinuxEnvironment,
     Updates,
     LocalModels,
+    Providers,
+    CloudTools,
 }
 
 /**

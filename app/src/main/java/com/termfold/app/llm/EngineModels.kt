@@ -59,7 +59,7 @@ data class LoadConfig(
     val modelName: String = modelId,
     val engine: EngineKind,
     val modelBytes: Long = 0L,
-    /** Context window in tokens. Clamped to 2048..16384 by the llama.cpp config builder. */
+    /** Context window in tokens. Clamped to 2048..32768 by the llama.cpp config builder. */
     val contextSize: Int = 4096,
     val threads: Int = 4,
     val backend: BackendPreference = BackendPreference.AUTO,
@@ -75,8 +75,10 @@ data class LoadConfig(
     val cacheDir: String? = null,
     /** Optional multimodal projector passed by the UI's "+mmproj" checkbox. */
     val mmprojPath: String? = null,
-    /** Optional override for LiteRT-LM's maxNumTokens. */
+    /** Optional override for LiteRT-LM's maxNumTokens (defaults to 4096). */
     val maxNumTokens: Int? = null,
+    /** LiteRT-LM GPU speculative decoding (MTP) toggle; off by default. */
+    val speculativeDecoding: Boolean = false,
     /** Detected sparse/large MoE model: keep routed experts in mmap/CPU storage. */
     val moeStreaming: Boolean = false,
     /** Known MoE model (architecture/name/A3B/tag detection). */
@@ -107,6 +109,7 @@ data class LoadConfig(
         .put("cacheDir", cacheDir ?: JSONObject.NULL)
         .put("mmprojPath", mmprojPath ?: JSONObject.NULL)
         .put("maxNumTokens", maxNumTokens ?: JSONObject.NULL)
+        .put("speculativeDecoding", speculativeDecoding)
         .put("moeStreaming", moeStreaming)
         .put("isMoe", isMoe)
         .put("moeCacheMib", moeCacheMib)
@@ -134,6 +137,7 @@ data class LoadConfig(
                 cacheDir = json.optStringOrNull("cacheDir"),
                 mmprojPath = json.optStringOrNull("mmprojPath"),
                 maxNumTokens = if (json.isNull("maxNumTokens")) null else json.optInt("maxNumTokens"),
+                speculativeDecoding = json.optBoolean("speculativeDecoding", false),
                 moeStreaming = json.optBoolean("moeStreaming", false),
                 isMoe = json.optBoolean("isMoe", false),
                 moeCacheMib = json.optInt("moeCacheMib", 512),
@@ -296,6 +300,10 @@ data class EngineMemoryStats(
     val mmprojStatus: String? = null,
     /** OpenCL program cache status, e.g. "hit · 12 files · 3.4 MB". */
     val openClCache: String? = null,
+    /** Prompt KV-cache tokens reused from the previous turn's LCP prefix. */
+    val cachedPromptTokens: Int = 0,
+    /** Prompt tokens actually prefilled this turn (`prompt_tokens - cached_prompt_tokens`). */
+    val prefilledTokens: Int = 0,
 )
 
 /**
@@ -344,16 +352,25 @@ data class EngineStatus(
     val mmprojStatus: String? = null,
     /** Persistent OpenCL program cache hit/file-count diagnostic. */
     val openClCache: String? = null,
+    /** Prompt KV-cache tokens reused from the previous turn's LCP prefix. */
+    val cachedPromptTokens: Int = 0,
+    /** Prompt tokens actually prefilled this turn (`prompt_tokens - cached_prompt_tokens`). */
+    val prefilledTokens: Int = 0,
     val moeStreaming: Boolean = false,
     val error: String? = null,
     /** Sanitized technical log behind the friendly model error; never shown inline. */
     val errorDetails: String? = null,
+    /** Last local generation/request failure (does not mark a loaded model as errored). */
+    val generationError: String? = null,
+    val generationErrorDetails: String? = null,
     /** Loopback HTTP bind/configuration problem, independent of the model load state. */
     val serverError: String? = null,
     /** Sanitized technical log behind the friendly server error. */
     val serverErrorDetails: String? = null,
     /** True for an explicit user Unload/Stop so the UI/monitor never reports a false LMKD kill. */
     val userRequestedUnload: Boolean = false,
+    /** Rolling last 3 /v1/chat/completions request diagnostics for Local Models -> Details. */
+    val openAiDiagnostics: List<OpenAiDiagnosticsEntry> = emptyList(),
     val updatedAt: Long = 0L,
 ) {
     val isLoaded: Boolean get() = phase == "loaded" && !userRequestedUnload
@@ -378,12 +395,17 @@ data class EngineStatus(
         .put("systemInfo", systemInfo ?: JSONObject.NULL)
         .put("mmprojStatus", mmprojStatus ?: JSONObject.NULL)
         .put("openClCache", openClCache ?: JSONObject.NULL)
+        .put("cachedPromptTokens", cachedPromptTokens)
+        .put("prefilledTokens", prefilledTokens)
         .put("moeStreaming", moeStreaming)
         .put("error", error ?: JSONObject.NULL)
         .put("errorDetails", errorDetails ?: JSONObject.NULL)
+        .put("generationError", generationError ?: JSONObject.NULL)
+        .put("generationErrorDetails", generationErrorDetails ?: JSONObject.NULL)
         .put("serverError", serverError ?: JSONObject.NULL)
         .put("serverErrorDetails", serverErrorDetails ?: JSONObject.NULL)
         .put("userRequestedUnload", userRequestedUnload)
+        .put("openAiDiagnostics", OpenAiDiagnosticsCodec.encode(openAiDiagnostics))
         .put("updatedAt", updatedAt)
 
     companion object {
@@ -406,12 +428,17 @@ data class EngineStatus(
             systemInfo = json.optStringOrNull("systemInfo"),
             mmprojStatus = json.optStringOrNull("mmprojStatus"),
             openClCache = json.optStringOrNull("openClCache"),
+            cachedPromptTokens = json.optInt("cachedPromptTokens", 0).coerceAtLeast(0),
+            prefilledTokens = json.optInt("prefilledTokens", 0).coerceAtLeast(0),
             moeStreaming = json.optBoolean("moeStreaming", false),
             error = json.optStringOrNull("error"),
             errorDetails = json.optStringOrNull("errorDetails"),
+            generationError = json.optStringOrNull("generationError"),
+            generationErrorDetails = json.optStringOrNull("generationErrorDetails"),
             serverError = json.optStringOrNull("serverError"),
             serverErrorDetails = json.optStringOrNull("serverErrorDetails"),
             userRequestedUnload = json.optBoolean("userRequestedUnload", false),
+            openAiDiagnostics = OpenAiDiagnosticsCodec.decode(json.optJSONArray("openAiDiagnostics")),
             updatedAt = json.optLong("updatedAt", 0L),
         )
     }
@@ -435,6 +462,8 @@ fun EngineStatus.asManualUnloadStopped(now: Long = System.currentTimeMillis()): 
         systemInfo = null,
         mmprojStatus = null,
         openClCache = null,
+        cachedPromptTokens = 0,
+        prefilledTokens = 0,
         contextSize = 0,
         modelBytes = 0L,
         tokensPerSec = 0.0,
@@ -444,6 +473,8 @@ fun EngineStatus.asManualUnloadStopped(now: Long = System.currentTimeMillis()): 
         moeStreaming = false,
         error = null,
         errorDetails = null,
+        generationError = null,
+        generationErrorDetails = null,
         serverError = null,
         serverErrorDetails = null,
         userRequestedUnload = true,

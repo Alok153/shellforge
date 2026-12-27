@@ -52,6 +52,12 @@ class LocalLlmService : Service() {
     @Volatile
     private var lastError: LocalLlmError? = null
 
+    @Volatile
+    private var lastGenerationError: LocalLlmError? = null
+
+    @Volatile
+    private var openAiDiagnostics: List<OpenAiDiagnosticsEntry> = emptyList()
+
     /** Latest native memory/backend stats, refreshed on an IO thread (never on main/Binder). */
     @Volatile
     private var cachedStats: EngineMemoryStats? = null
@@ -100,8 +106,17 @@ class LocalLlmService : Service() {
             modelIdsProvider = { LocalModelStore(this@LocalLlmService).modelIds() },
             capabilitiesProvider = { runCatching { engineManager.capabilities() }.getOrNull() },
             generateBlocking = { request, onChunk ->
-                runBlocking {
-                    engineManager.generate(request) { piece -> onChunk(piece) }
+                try {
+                    val result = runBlocking {
+                        engineManager.generate(request) { piece -> onChunk(piece) }
+                    }
+                    lastGenerationError = null
+                    result
+                } catch (t: Throwable) {
+                    if (t is kotlinx.coroutines.CancellationException) throw t
+                    lastGenerationError = LocalLlmErrors.fromThrowable(t, "Local generation failed.")
+                    runCatching { publishStatusNow() }
+                    throw t
                 }
             },
             maxTokensForLoaded = {
@@ -112,6 +127,18 @@ class LocalLlmService : Service() {
             },
             // Schedule teardown asynchronously after the loopback response has closed its socket.
             onUnloadRequest = { scope.launch { handleUnload(stopAfter = true) } },
+            onToolParseFailure = { reason, details ->
+                lastGenerationError = LocalLlmError(
+                    summary = "Tool call was not emitted cleanly.",
+                    reason = reason,
+                    details = details,
+                )
+                runCatching { publishStatusNow() }
+            },
+            onDiagnostics = { entries ->
+                openAiDiagnostics = entries
+                runCatching { publishStatusNow() }
+            },
         )
     }
 
@@ -174,6 +201,7 @@ class LocalLlmService : Service() {
                     }
                     if (!isActive || destroyed) return@launch
                     if (phase == "loaded" && !userRequestedUnload && !unloadRequested) {
+                        if (!foregroundStarted) enterForeground()
                         val stats = runCatching { engineManager.memoryStats() }.getOrNull()
                         if (stats != null && phase == "loaded") cachedStats = stats
                     } else if (phase != "unloading") {
@@ -321,6 +349,7 @@ class LocalLlmService : Service() {
         exitWhenIdle = false
         pendingConfig = config
         lastError = null
+        lastGenerationError = null
         cachedStats = null
         phase = "loading"
         updateLoadFlight(config.modelId, "loading", startedAt)
@@ -376,7 +405,12 @@ class LocalLlmService : Service() {
                         loadGate.markFailed(config.modelId)
                     }
                 }
-                if (token == operationToken) publishStatusNow()
+                if (token == operationToken) {
+                    publishStatusNow()
+                    if (phase == "loaded" && LocalModelStore.isWiringEnabled(this@LocalLlmService)) {
+                        runCatching { LocalWiring.syncIfEnabled(this@LocalLlmService) }
+                    }
+                }
             }
         }
     }
@@ -481,6 +515,7 @@ class LocalLlmService : Service() {
         // flip to loaded=false/phase=stopped at once while native teardown finishes under lock.
         phase = "stopped"
         lastError = null
+        lastGenerationError = null
         publishStatusNow()
         scope.launch {
             var unloadError: LocalLlmError? = null
@@ -667,12 +702,17 @@ class LocalLlmService : Service() {
                 } else {
                     null
                 },
+            cachedPromptTokens = stats?.cachedPromptTokens ?: 0,
+            prefilledTokens = stats?.prefilledTokens ?: 0,
             moeStreaming = config?.moeStreaming ?: false,
             error = lastError?.message,
             errorDetails = lastError?.details?.takeIf { it.isNotBlank() },
+            generationError = lastGenerationError?.message,
+            generationErrorDetails = lastGenerationError?.details?.takeIf { it.isNotBlank() },
             serverError = serverError?.message,
             serverErrorDetails = serverError?.details?.takeIf { it.isNotBlank() },
             userRequestedUnload = userRequestedUnload,
+            openAiDiagnostics = openAiDiagnostics,
             updatedAt = System.currentTimeMillis(),
         )
         return if (userRequestedUnload && phase == "stopped") {
@@ -714,7 +754,7 @@ class LocalLlmService : Service() {
             else -> null
         }
         EngineKind.LITERT_LM -> when (config.backend) {
-            BackendPreference.HYBRID -> "LiteRT-LM runs GPU; vision uses CPU"
+            BackendPreference.HYBRID -> "LiteRT-LM runs GPU; vision uses GPU when enabled"
             BackendPreference.NPU -> NpuRuntime.explanation(
                 NpuRuntime.detect(extraNativeLibs = emptyList()),
                 EngineKind.LITERT_LM,

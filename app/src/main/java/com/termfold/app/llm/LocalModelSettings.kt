@@ -21,6 +21,8 @@ data class ModelRuntimeSettings(
     val moeStreaming: Boolean? = null,
     val nCpuMoe: Int? = null,
     val moeCacheMib: Int? = null,
+    /** LiteRT-LM GPU speculative decoding (MTP); ignored for CPU/NPU/non-LiteRT engines. */
+    val speculativeDecoding: Boolean? = null,
 ) {
     fun withHardwareMode(value: BackendPreference): ModelRuntimeSettings =
         copy(hardwareMode = value)
@@ -46,6 +48,9 @@ data class ModelRuntimeSettings(
     fun withMoeCacheMib(value: Int): ModelRuntimeSettings =
         copy(moeCacheMib = value.coerceAtLeast(0))
 
+    fun withSpeculativeDecoding(value: Boolean): ModelRuntimeSettings =
+        copy(speculativeDecoding = value)
+
     fun toJson(): JSONObject = JSONObject().apply {
         hardwareMode?.let {
             put("hardwareMode", it.name)
@@ -58,6 +63,7 @@ data class ModelRuntimeSettings(
         moeStreaming?.let { put("moeStreaming", it) }
         nCpuMoe?.let { put("nCpuMoe", it) }
         moeCacheMib?.let { put("moeCacheMib", it) }
+        speculativeDecoding?.let { put("speculativeDecoding", it) }
     }
 
     val isDefault: Boolean
@@ -65,7 +71,7 @@ data class ModelRuntimeSettings(
 
     companion object {
         const val MIN_CONTEXT = 2048
-        const val MAX_CONTEXT = 16384
+        const val MAX_CONTEXT = 32768
         const val DEFAULT_MOE_CACHE_MIB = 512
         val VALID_PRECISIONS = setOf("low", "medium", "high")
 
@@ -115,6 +121,11 @@ data class ModelRuntimeSettings(
                 } else {
                     null
                 },
+                speculativeDecoding = if (json.has("speculativeDecoding") && !json.isNull("speculativeDecoding")) {
+                    json.optBoolean("speculativeDecoding")
+                } else {
+                    null
+                },
             )
         }
     }
@@ -130,6 +141,7 @@ data class ResolvedModelRuntimeSettings(
     val moeStreaming: Boolean,
     val nCpuMoe: Int,
     val moeCacheMib: Int,
+    val speculativeDecoding: Boolean = false,
 )
 
 /**
@@ -231,11 +243,16 @@ object RuntimeSettingsKeys {
 
 /** Resolves effective runtime values from defaults + persisted overrides. */
 object RuntimeSettingsResolver {
-    fun clampContext(value: Int): Int =
-        ((value / 512.0).roundToInt() * 512).coerceIn(
+    fun clampContext(
+        value: Int,
+        maxContext: Int = ModelRuntimeSettings.MAX_CONTEXT,
+    ): Int {
+        val safeMax = maxContext.coerceIn(ModelRuntimeSettings.MIN_CONTEXT, ModelRuntimeSettings.MAX_CONTEXT)
+        return ((value / 512.0).roundToInt() * 512).coerceIn(
             ModelRuntimeSettings.MIN_CONTEXT,
-            ModelRuntimeSettings.MAX_CONTEXT,
+            safeMax,
         )
+    }
 
     fun resolve(
         stored: ModelRuntimeSettings?,
@@ -250,13 +267,15 @@ object RuntimeSettingsResolver {
         defaultPrecision: String = "low",
         defaultNCpuMoe: Int = 0,
         defaultMoeCacheMib: Int = ModelRuntimeSettings.DEFAULT_MOE_CACHE_MIB,
+        maxContext: Int = ModelRuntimeSettings.MAX_CONTEXT,
+        defaultSpeculativeDecoding: Boolean = false,
     ): ResolvedModelRuntimeSettings {
         var backend = stored?.hardwareMode ?: defaultBackend
         if (backend == BackendPreference.NPU && !npuSupported) backend = BackendPreference.AUTO
         if (engine != EngineKind.LLAMA_CPP && backend == BackendPreference.HYBRID) {
             backend = BackendPreference.GPU
         }
-        val context = clampContext(stored?.contextSize ?: defaultContext)
+        val context = clampContext(stored?.contextSize ?: defaultContext, maxContext)
         val thinking = supportsThinking && (stored?.thinkingMode ?: false)
         val vision = stored?.includeVision ?: defaultIncludeVision
         val precision = stored?.precision?.takeIf { it in ModelRuntimeSettings.VALID_PRECISIONS }
@@ -275,6 +294,10 @@ object RuntimeSettingsResolver {
         } else {
             0
         }
+        val speculative = engine == EngineKind.LITERT_LM &&
+            backend != BackendPreference.CPU &&
+            backend != BackendPreference.NPU &&
+            (stored?.speculativeDecoding ?: defaultSpeculativeDecoding)
         return ResolvedModelRuntimeSettings(
             hardwareMode = backend,
             contextSize = context,
@@ -284,6 +307,7 @@ object RuntimeSettingsResolver {
             moeStreaming = streaming,
             nCpuMoe = nCpuMoe,
             moeCacheMib = moeCache,
+            speculativeDecoding = speculative,
         )
     }
 }
@@ -302,6 +326,8 @@ data class EntryRuntimeProfile(
     val defaultBackend: BackendPreference,
     val defaultContext: Int,
     val defaultIncludeVision: Boolean,
+    /** Upper context limit for this device (4k on 8 GB, 16k mid-range, 32k on >=12 GB). */
+    val maxContext: Int = ModelRuntimeSettings.MAX_CONTEXT,
 )
 
 /** Resolves canonical key, MoE/thinking/vision capabilities and defaults for ready entries. */
@@ -361,18 +387,20 @@ object EntryRuntimeProfiles {
             EngineKind.LLAMA_CPP -> !entry.mmprojPath.isNullOrBlank()
             EngineKind.MNN -> false
         }
-        val defaultIncludeVision = if (matchedCard != null) {
-            when (matchedCard.engine) {
-                EngineKind.LITERT_LM -> matchedCard.supportsVision
-                else -> false
-            }
+        // mmproj/vision is strictly opt-in: new models start text-only until the user enables it.
+        val defaultIncludeVision = false
+        val fallbackContext = matchedCard?.defaultContext?.takeIf { it > 0 }
+            ?: entry.defaultContext.takeIf { it > 0 }
+            ?: 4096
+        val deviceDefaultContext = if (totalRamBytes > 0L) {
+            ContextPolicy.defaultContextForRam(totalRamBytes)
         } else {
-            when (entry.engine) {
-                EngineKind.LITERT_LM -> entry.supportsVision || !entry.mmprojPath.isNullOrBlank()
-                // llama.cpp +mmproj is opt-in: text/code loads stay ~644 MB lighter by default.
-                EngineKind.LLAMA_CPP -> false
-                EngineKind.MNN -> false
-            }
+            fallbackContext
+        }
+        val maxContext = if (totalRamBytes > 0L) {
+            ContextPolicy.maxContextForRam(totalRamBytes)
+        } else {
+            ModelRuntimeSettings.MAX_CONTEXT
         }
         return EntryRuntimeProfile(
             key = key,
@@ -389,10 +417,9 @@ object EntryRuntimeProfiles {
             } else {
                 BackendPreference.AUTO
             },
-            defaultContext = matchedCard?.defaultContext?.takeIf { it > 0 }
-                ?: entry.defaultContext.takeIf { it > 0 }
-                ?: 4096,
+            defaultContext = deviceDefaultContext.coerceAtMost(maxContext),
             defaultIncludeVision = defaultIncludeVision,
+            maxContext = maxContext,
         )
     }
 
@@ -410,6 +437,7 @@ object EntryRuntimeProfiles {
         isMoe = profile.isMoe,
         streamingEligible = profile.streamingEligible,
         npuSupported = profile.npuSupported,
+        maxContext = profile.maxContext,
     )
 }
 

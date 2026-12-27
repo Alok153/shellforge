@@ -67,10 +67,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.termfold.app.R
 import com.termfold.app.core.DefaultSession
 import com.termfold.app.core.SessionKind
 import com.termfold.app.llm.BackendPreference
+import com.termfold.app.llm.ContextPolicy
 import com.termfold.app.llm.EngineKind
 import com.termfold.app.llm.EngineStatus
 import com.termfold.app.llm.EntryRuntimeProfile
@@ -82,8 +84,10 @@ import com.termfold.app.llm.LocalEngineBackend
 import com.termfold.app.llm.LocalLlmClient
 import com.termfold.app.llm.LocalLlmError
 import com.termfold.app.llm.LocalLlmErrors
+import com.termfold.app.llm.LocalLlmStateStore
 import com.termfold.app.llm.LocalModelCatalogEntry
 import com.termfold.app.llm.LocalModelEntry
+import com.termfold.app.llm.LocalModelStatusIndicator
 import com.termfold.app.llm.LocalModelStore
 import com.termfold.app.llm.LocalModelVariant
 import com.termfold.app.llm.LocalModelsCatalog
@@ -137,11 +141,12 @@ private data class LocalModelsSnapshot(
 private suspend fun readSnapshot(context: Context): LocalModelsSnapshot {
     val app = context.applicationContext
     return withContext(Dispatchers.IO) {
+        val live = LocalLlmStateStore.refresh(app)
         LocalModelsSnapshot(
             entries = LocalModelStore(app).list(),
-            status = LocalModelStore.readStatusLive(app),
+            status = live.effectiveStatus,
             server = LocalModelStore.readServerConfig(app),
-            wiringEnabled = LocalModelStore.isWiringEnabled(app),
+            wiringEnabled = live.localModeOn,
             availableRamBytes = PreflightGuard.availableRamBytes(app),
             availableStorageBytes = PreflightGuard.availableStorageBytes(
                 app,
@@ -158,8 +163,8 @@ private suspend fun readSnapshot(context: Context): LocalModelsSnapshot {
 }
 
 /**
- * 1-Tap "Use Local Model": wires OpenCode, Pi, Free-Pi and Repair Agent to the loaded local model
- * and the loopback OpenAI server, and adds the matching default-session presets.
+ * 1-Tap "Use Local Model": wires OpenCode, Pi and Repair Agent to the loaded local model and the
+ * loopback OpenAI server, and adds the matching default-session presets.
  */
 /** Minimum time the disabled "Unloading..." action stays visible after a manual unload tap. */
 private const val MIN_UNLOADING_MS = 350L
@@ -190,11 +195,12 @@ internal fun LocalModelWiringCard(
     LaunchedEffect(Unit) {
         while (isActive) {
             val snapshot = withContext(Dispatchers.IO) {
+                val live = LocalLlmStateStore.refresh(app)
                 LocalModelsSnapshot(
                     entries = LocalModelStore(app).list(),
-                    status = LocalModelStore.readStatusLive(app),
+                    status = live.effectiveStatus,
                     server = LocalModelStore.readServerConfig(app),
-                    wiringEnabled = LocalModelStore.isWiringEnabled(app),
+                    wiringEnabled = live.localModeOn,
                     availableRamBytes = 0L,
                     availableStorageBytes = 0L,
                 )
@@ -375,6 +381,7 @@ fun LocalModelsScreen(
     defaults: List<DefaultSession>,
     onAddDefaultSession: (String, String, SessionKind, String) -> Unit,
     onDeleteDefaultSession: (String) -> Unit,
+    onSyncLocalPresets: (String) -> Unit = {},
     uiState: SettingsUiState,
     onBack: () -> Unit,
     wide: Boolean = false,
@@ -401,6 +408,8 @@ fun LocalModelsScreen(
     var loadingMessage by remember { mutableStateOf<String?>(null) }
     var loadingBaselineStatus by remember { mutableStateOf<EngineStatus?>(null) }
     var errorText by remember { mutableStateOf<LocalLlmError?>(null) }
+    // Load/unload/reload failures belong to ACTIVE MODEL, never to the page-level notice slot.
+    var activeError by remember { mutableStateOf<LocalLlmError?>(null) }
     val downloadProgress = remember { mutableStateMapOf<String, Float>() }
     val downloadErrors = remember { mutableStateMapOf<String, LocalLlmError>() }
     var importBusy by remember { mutableStateOf(false) }
@@ -431,6 +440,14 @@ fun LocalModelsScreen(
     // must never snap ACTIVE MODEL back to Running while the native engine tears down.
     var unloading by remember { mutableStateOf(false) }
     var optimisticUnload by remember { mutableStateOf(false) }
+    // ACTIVE MODEL card, Tune state and terminal status share this exact live StateFlow.
+    val sharedLlmState by LocalLlmStateStore.state.collectAsStateWithLifecycle()
+    LaunchedEffect(sharedLlmState.updatedAt) {
+        if (sharedLlmState.updatedAt > 0L && !optimisticUnload && !unloading) {
+            status = sharedLlmState.effectiveStatus
+            wiringEnabled = sharedLlmState.localModeOn
+        }
+    }
     val runtimeCaps = remember(app) {
         val openCl = OpenClRuntime.detectDevice()
         val nativeLibs = runCatching {
@@ -461,6 +478,10 @@ fun LocalModelsScreen(
         if (!ignoreStatus) status = incoming
         serverConfig = snapshot.server
         if (!optimisticUnload) wiringEnabled = snapshot.wiringEnabled
+        LocalLlmStateStore.publish(
+            status = if (ignoreStatus) status else incoming,
+            localModeOn = if (optimisticUnload) wiringEnabled else snapshot.wiringEnabled,
+        )
         availableRamBytes = snapshot.availableRamBytes
         availableStorageBytes = snapshot.availableStorageBytes
         totalRamBytes = snapshot.totalRamBytes
@@ -468,6 +489,7 @@ fun LocalModelsScreen(
         if (becameLoaded) {
             // Live /health confirmed Running: stale load errors are no longer valid.
             errorText = null
+            activeError = null
             serverError = null
             serverMessage = null
             runCatching { com.termfold.app.llm.LocalLlmMonitor.cancelRecovery(app) }
@@ -655,6 +677,15 @@ fun LocalModelsScreen(
             runCatching { com.termfold.app.llm.LocalLlmMonitor.cancelRecovery(app) }
         }
     }
+    LaunchedEffect(status.isLoaded, status.modelId, status.contextSize, wiringEnabled) {
+        if (wiringEnabled && status.isLoaded) {
+            val modelId = LocalWiring.selectedModelId(status, entries)
+            if (modelId.isNotBlank()) {
+                withContext(Dispatchers.IO) { runCatching { LocalWiring.syncIfEnabled(app) } }
+                onSyncLocalPresets(modelId)
+            }
+        }
+    }
     LaunchedEffect(status.phase) {
         if (status.phase == "loading" || status.phase == "loaded" || status.phase == "error") {
             // Reconcile as soon as a load finishes or fails so ACTIVE MODEL reflects live /health.
@@ -705,6 +736,7 @@ fun LocalModelsScreen(
 
     fun loadConfig(entry: LocalModelEntry, config: LoadConfig) {
         errorText = null
+        activeError = null
         unloading = false
         optimisticUnload = false
         runCatching { com.termfold.app.llm.LocalLlmMonitor.cancelRecovery(app) }
@@ -722,7 +754,7 @@ fun LocalModelsScreen(
                     if (message == loadingMessage) message = null
                     loadingMessage = null
                     loadingBaselineStatus = null
-                    errorText = LocalLlmErrors.fromThrowable(
+                    activeError = LocalLlmErrors.fromThrowable(
                         it,
                         context.getString(R.string.local_models_load_summary, modelLabel),
                     )
@@ -741,17 +773,23 @@ fun LocalModelsScreen(
         errorText = null
         loadingMessage = null
         loadingBaselineStatus = null
+        activeError = null
         message = context.getString(R.string.local_models_unloaded_ram_freed)
         // Flip the whole screen immediately: ACTIVE MODEL -> Stopped, Use Local Model OFF,
         // No model loaded, model cards Unload -> Load; /health polling cannot undo this.
         status = status.asManualUnloadStopped()
         wiringEnabled = false
+        LocalLlmStateStore.publish(
+            status = status,
+            localModeOn = false,
+            serviceAlive = false,
+        )
         scope.launch {
             var failed = false
             LocalLlmClient.unloadModel(app).onFailure {
                 failed = true
                 message = null
-                errorText = LocalLlmErrors.fromThrowable(
+                activeError = LocalLlmErrors.fromThrowable(
                     it,
                     context.getString(R.string.local_models_unload_summary),
                 )
@@ -769,12 +807,13 @@ fun LocalModelsScreen(
     fun reloadLast() {
         if (!canReload || unloading) return
         errorText = null
+        activeError = null
         optimisticUnload = false
         unloading = false
         runCatching { com.termfold.app.llm.LocalLlmMonitor.cancelRecovery(app) }
         scope.launch {
             LocalLlmClient.reloadLast(app).onFailure {
-                errorText = LocalLlmErrors.fromThrowable(
+                activeError = LocalLlmErrors.fromThrowable(
                     it,
                     context.getString(R.string.local_models_reload_summary),
                 )
@@ -955,7 +994,7 @@ fun LocalModelsScreen(
                 },
                 nCpuMoe = resolved.nCpuMoe,
                 cacheDir = if (entry.engine == EngineKind.LITERT_LM) {
-                    java.io.File(app.cacheDir, "litertlm").apply { mkdirs() }.absolutePath
+                    LocalModelStore.liteRtCacheDir(app)
                 } else {
                     null
                 },
@@ -965,6 +1004,12 @@ fun LocalModelsScreen(
                 cacheReuse = 256,
                 cacheRamMib = 1024,
                 thinkingMode = resolved.thinkingMode,
+                speculativeDecoding = resolved.speculativeDecoding,
+                maxNumTokens = if (entry.engine == EngineKind.LITERT_LM) {
+                    ContextPolicy.clampLiteRtMaxTokens(resolved.contextSize)
+                } else {
+                    null
+                },
             ),
         )
     }
@@ -1001,6 +1046,7 @@ fun LocalModelsScreen(
                     tokenText = tokenText,
                     serverMessage = serverMessage,
                     serverError = serverError,
+                    actionError = activeError,
                     onUnload = { unloadActive() },
                     onReload = { reloadLast() },
                     unloading = unloading,
@@ -1024,14 +1070,6 @@ fun LocalModelsScreen(
                     NoticeLine(msg, Palette.Green)
                 }
             }
-            status.errorReport()
-                ?.takeIf { report -> report.message != errorText?.message }
-                ?.let { error ->
-                    item {
-                        Spacer(Modifier.height(8.dp))
-                        ErrorNoticeLine(error)
-                    }
-                }
             status.serverErrorReport()?.let { error ->
                 item {
                     Spacer(Modifier.height(8.dp))
@@ -1366,7 +1404,7 @@ fun LocalModelsScreen(
                                         nCpuMoe = resolved.nCpuMoe,
                                         kvCacheType = if (resolved.hardwareMode == BackendPreference.GPU || resolved.hardwareMode == BackendPreference.HYBRID) "f16" else "q8_0",
                                         cacheDir = if (c.engine == EngineKind.LITERT_LM) {
-                                            java.io.File(app.cacheDir, "litertlm").apply { mkdirs() }.absolutePath
+                                            LocalModelStore.liteRtCacheDir(app)
                                         } else {
                                             null
                                         },
@@ -1376,6 +1414,12 @@ fun LocalModelsScreen(
                                         cacheReuse = 256,
                                         cacheRamMib = 1024,
                                         thinkingMode = resolved.thinkingMode,
+                                        speculativeDecoding = resolved.speculativeDecoding,
+                                        maxNumTokens = if (c.engine == EngineKind.LITERT_LM) {
+                                            ContextPolicy.clampLiteRtMaxTokens(resolved.contextSize)
+                                        } else {
+                                            null
+                                        },
                                     ),
                                 )
                             },
@@ -1744,6 +1788,7 @@ private fun ActiveModelCard(
     tokenText: String,
     serverMessage: String?,
     serverError: LocalLlmError?,
+    actionError: LocalLlmError? = null,
     onUnload: () -> Unit,
     onReload: () -> Unit,
     unloading: Boolean = false,
@@ -1753,28 +1798,33 @@ private fun ActiveModelCard(
     onTokenChange: (String) -> Unit,
     onSaveServer: () -> Unit,
 ) {
+    val crashStopped = LocalModelStatusIndicator.isCrashStopped(status)
     val phaseColour = when (status.phase) {
-        "loaded" -> Palette.Green
-        "error", "stopped" -> Palette.Pink
+        "loaded", "running" -> Palette.Green
         "loading", "unloading" -> Palette.Yellow
+        "error" -> Palette.Pink
+        "stopped" -> if (crashStopped) Palette.Pink else Palette.TextFaint
         else -> Palette.TextFaint
     }
-    val phaseLabel = when (status.phase) {
-        "loaded" -> stringResource(R.string.local_models_phase_loaded)
-        "loading" -> stringResource(R.string.local_models_phase_loading)
-        "unloading" -> stringResource(R.string.local_models_phase_unloading)
-        "error" -> stringResource(R.string.local_models_phase_error)
-        "stopped" -> stringResource(R.string.local_models_phase_stopped)
-        else -> stringResource(R.string.local_models_phase_idle)
+    val phaseLabel = when {
+        status.phase == "loaded" -> stringResource(R.string.local_models_phase_loaded)
+        status.phase == "running" -> stringResource(R.string.local_models_phase_running)
+        status.phase == "loading" -> stringResource(R.string.local_models_phase_loading)
+        status.phase == "unloading" -> stringResource(R.string.local_models_phase_unloading)
+        status.phase == "error" -> stringResource(R.string.local_models_phase_error)
+        crashStopped -> stringResource(R.string.local_models_phase_stopped)
+        else -> stringResource(R.string.local_models_phase_unloaded)
     }
     val busy = status.phase == "loading" || status.phase == "unloading"
-    val modelError = status.errorReport()
+    val modelError = status.errorReport() ?: actionError
     var showBackendDetails by remember(status.modelId) { mutableStateOf(false) }
     val hasBackendDetails = !status.systemInfo.isNullOrBlank() ||
         !status.backendReason.isNullOrBlank() ||
         !status.backendNote.isNullOrBlank() ||
         !status.mmprojStatus.isNullOrBlank() ||
-        !status.openClCache.isNullOrBlank()
+        !status.openClCache.isNullOrBlank() ||
+        !status.generationError.isNullOrBlank() ||
+        !status.generationErrorDetails.isNullOrBlank()
     // One crisp line only; verbose reason/note/system info live in BackendDetailsDialog.
     val backendLine = status.activeModelBackendLine(hasBackendDetails)
     val rssText = stringResource(
@@ -1909,7 +1959,8 @@ private fun ActiveModelCard(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                val failed = status.phase == "error" || status.phase == "stopped" || modelError != null
+                val failed = status.phase == "error" || crashStopped || modelError != null
+                val reloadable = status.phase == "error" || status.phase == "stopped"
                 Text(
                     text = modelError?.summary ?: stringResource(R.string.local_models_no_model_loaded),
                     style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp, lineHeight = 16.sp),
@@ -1926,7 +1977,7 @@ private fun ActiveModelCard(
                         height = 30.dp,
                         onClick = {},
                     )
-                } else if (failed) {
+                } else if (reloadable) {
                     BigActionButton(
                         label = stringResource(R.string.local_models_load),
                         enabled = canReload,
@@ -2041,7 +2092,15 @@ private fun BackendDetailsDialog(
     val context = LocalContext.current
     val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
     val reason = status.resolvedBackendReason()?.takeIf { it.isNotBlank() }
-    var copied by remember(reason, status.systemInfo, status.mmprojStatus, status.openClCache) {
+    var copied by remember(
+        reason,
+        status.systemInfo,
+        status.mmprojStatus,
+        status.openClCache,
+        status.generationError,
+        status.generationErrorDetails,
+        status.openAiDiagnostics,
+    ) {
         mutableStateOf(false)
     }
     val detailText = remember(
@@ -2051,6 +2110,9 @@ private fun BackendDetailsDialog(
         status.systemInfo,
         status.mmprojStatus,
         status.openClCache,
+        status.generationError,
+        status.generationErrorDetails,
+        status.openAiDiagnostics,
     ) {
         buildString {
             append("Backend: ").append(
@@ -2072,6 +2134,20 @@ private fun BackendDetailsDialog(
             }
             status.systemInfo?.takeIf { it.isNotBlank() }?.let {
                 append("\nSystem info:\n").append(it)
+            }
+            status.generationError?.takeIf { it.isNotBlank() }?.let {
+                append("\nLast generation error:\n").append(it)
+            }
+            status.generationErrorDetails?.takeIf { it.isNotBlank() }?.let {
+                append("\nGeneration details:\n").append(it)
+            }
+            if (status.openAiDiagnostics.isNotEmpty()) {
+                append("\nOpenCode / OpenAI request diagnostics (last ")
+                append(status.openAiDiagnostics.size).append("):\n")
+                status.openAiDiagnostics.forEachIndexed { index, entry ->
+                    append("--- Turn ").append(index + 1).append(" ---\n")
+                    append(entry.format()).append('\n')
+                }
             }
         }
     }
@@ -2321,6 +2397,8 @@ private fun RuntimeTunePanel(
     onNCpuMoe: (Int) -> Unit,
     onMoeCacheMib: (Int) -> Unit,
     onContextSize: (Int) -> Unit,
+    maxContext: Int = ModelRuntimeSettings.MAX_CONTEXT,
+    onSpeculativeDecoding: (Boolean) -> Unit = {},
     mmprojAvailable: Boolean = false,
     onIncludeVision: (Boolean) -> Unit = {},
 ) {
@@ -2443,6 +2521,26 @@ private fun RuntimeTunePanel(
             Spacer(Modifier.height(2.dp))
             Text(
                 text = stringResource(R.string.local_models_mmproj_hint),
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
+                color = Palette.TextFaint,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+
+        val speculativeEligible = engine == EngineKind.LITERT_LM &&
+            backend != BackendPreference.CPU &&
+            backend != BackendPreference.NPU
+        if (speculativeEligible) {
+            Spacer(Modifier.height(7.dp))
+            CheckRow(
+                checked = resolved.speculativeDecoding,
+                label = stringResource(R.string.local_models_speculative_decoding),
+                onChange = onSpeculativeDecoding,
+            )
+            Spacer(Modifier.height(2.dp))
+            Text(
+                text = stringResource(R.string.local_models_speculative_hint),
                 style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
                 color = Palette.TextFaint,
                 maxLines = 2,
@@ -2595,13 +2693,18 @@ private fun RuntimeTunePanel(
                 color = Palette.Accent,
             )
         }
+        val minContext = 2048
+        val sliderMax = maxContext.coerceAtLeast(minContext)
+        val sliderSteps = (((sliderMax - minContext) / 512f).roundToInt() - 1).coerceAtLeast(0)
         Slider(
-            value = resolved.contextSize.toFloat(),
+            value = resolved.contextSize.toFloat().coerceIn(minContext.toFloat(), sliderMax.toFloat()),
             onValueChange = { raw ->
-                onContextSize(((raw / 512f).roundToInt() * 512).coerceIn(2048, 16384))
+                onContextSize(
+                    ((raw / 512f).roundToInt() * 512).coerceIn(minContext, sliderMax),
+                )
             },
-            valueRange = 2048f..16384f,
-            steps = 27,
+            valueRange = minContext.toFloat()..sliderMax.toFloat(),
+            steps = sliderSteps,
             modifier = Modifier.fillMaxWidth().height(30.dp),
             colors = SliderDefaults.colors(
                 thumbColor = Palette.Accent,
@@ -2611,6 +2714,17 @@ private fun RuntimeTunePanel(
                 inactiveTickColor = Palette.TextFaint,
             ),
         )
+        if (engine == EngineKind.LITERT_LM &&
+            resolved.includeVision &&
+            resolved.contextSize >= ContextPolicy.LITERT_MANUAL_MAX_TOKENS
+        ) {
+            Spacer(Modifier.height(3.dp))
+            Text(
+                text = stringResource(R.string.local_models_ctx_vision_warning),
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                color = Palette.Yellow,
+            )
+        }
     }
 }
 
@@ -2675,7 +2789,7 @@ private fun ImportedModelCard(
             moeStreaming = resolved.moeStreaming,
         ),
     )
-    val steppedContext = if (preflight.needsLowRamConfirmation) {
+    val steppedContext = PreflightGuard.reduceTo4kContext(resolved.contextSize) ?: if (preflight.needsLowRamConfirmation) {
         PreflightGuard.stepDownContext(
             currentContext = resolved.contextSize,
             modelBytes = modelBytes,
@@ -2752,7 +2866,7 @@ private fun ImportedModelCard(
             )
             Spacer(Modifier.width(6.dp))
             EngineBadge(entry.engine.apiLabel)
-            if (hasMmproj) {
+            if (hasMmproj && entry.engine != EngineKind.LITERT_LM) {
                 Spacer(Modifier.width(4.dp))
                 TagPill(stringResource(R.string.local_models_ready_mmproj), Palette.Green)
             } else if (entry.supportsVision) {
@@ -2806,7 +2920,7 @@ private fun ImportedModelCard(
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
         )
-        if (preflight.needsLowRamConfirmation && steppedContext != null && !loaded && !loading) {
+        if (steppedContext != null && !loaded && !loading) {
             Spacer(Modifier.height(4.dp))
             ChoicePill(
                 label = stringResource(
@@ -2918,6 +3032,8 @@ private fun ImportedModelCard(
                 onNCpuMoe = { value -> updateSettings { it.withNCpuMoe(value) } },
                 onMoeCacheMib = { value -> updateSettings { it.withMoeCacheMib(value) } },
                 onContextSize = { value -> updateSettings { it.withContextSize(value) } },
+                maxContext = profile.maxContext,
+                onSpeculativeDecoding = { value -> updateSettings { it.withSpeculativeDecoding(value) } },
                 mmprojAvailable = profile.visionAvailable,
                 onIncludeVision = { value -> updateSettings { it.withIncludeVision(value) } },
             )
@@ -2971,7 +3087,7 @@ private fun FamilyModelCard(
         EngineKind.LLAMA_CPP, EngineKind.MNN -> BackendPreference.AUTO
     }
     val npuSupported = card.engine == EngineKind.LITERT_LM && runtimeCaps.npuAvailable
-    val defaultIncludeVision = card.engine == EngineKind.LITERT_LM && card.supportsVision
+    val defaultIncludeVision = false
     val visionPossibleForCard = card.supportsVision &&
         (card.engine == EngineKind.LITERT_LM || card.variants.any { it.mmprojFile != null })
 
@@ -3036,6 +3152,12 @@ private fun FamilyModelCard(
             totalRamBytes = totalRamBytes,
             availableStorageBytes = availableStorageBytes,
         )
+    val deviceMaxContext = if (totalRamBytes > 0L) {
+        ContextPolicy.maxContextForRam(totalRamBytes)
+            .coerceAtMost(card.maxContext.takeIf { it > 0 } ?: ModelRuntimeSettings.MAX_CONTEXT)
+    } else {
+        card.maxContext.takeIf { it > 0 } ?: ModelRuntimeSettings.MAX_CONTEXT
+    }
     val resolved = RuntimeSettingsResolver.resolve(
         stored = storedSettings,
         defaultBackend = defaultBackend,
@@ -3046,6 +3168,7 @@ private fun FamilyModelCard(
         isMoe = isMoe,
         streamingEligible = streamingEligible,
         npuSupported = npuSupported,
+        maxContext = deviceMaxContext,
     )
     val effectiveIncludeVision = resolved.includeVision && visionAvailable
     val moeStreaming = resolved.moeStreaming
@@ -3082,7 +3205,7 @@ private fun FamilyModelCard(
             moeStreaming = moeStreaming,
         ),
     )
-    val steppedContext = if (preflight.needsLowRamConfirmation) {
+    val steppedContext = PreflightGuard.reduceTo4kContext(contextSize) ?: if (preflight.needsLowRamConfirmation) {
         PreflightGuard.stepDownContext(
             currentContext = contextSize,
             modelBytes = modelBytes,
@@ -3376,7 +3499,7 @@ private fun FamilyModelCard(
                 overflow = TextOverflow.Ellipsis,
             )
         }
-        if (preflight.needsLowRamConfirmation && steppedContext != null &&
+        if (steppedContext != null &&
             installed != null && !loaded && !loading && !unloading
         ) {
             Spacer(Modifier.height(4.dp))
@@ -3538,6 +3661,8 @@ private fun FamilyModelCard(
                 onNCpuMoe = { value -> updateSettings { it.withNCpuMoe(value) } },
                 onMoeCacheMib = { value -> updateSettings { it.withMoeCacheMib(value) } },
                 onContextSize = { value -> updateSettings { it.withContextSize(value) } },
+                maxContext = deviceMaxContext,
+                onSpeculativeDecoding = { value -> updateSettings { it.withSpeculativeDecoding(value) } },
                 mmprojAvailable = visionAvailable,
                 onIncludeVision = { value -> updateSettings { it.withIncludeVision(value) } },
             )

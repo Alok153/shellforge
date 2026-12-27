@@ -1,5 +1,6 @@
 package com.termfold.app.llm
 
+import com.termfold.app.chat.ChatContextBudget
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -52,32 +53,39 @@ class LocalHttpServerTest {
         var generated: String = "Hello from local",
         val streamPieces: List<String> = listOf("Hel", "lo from ", "local"),
         var defaultThinking: Boolean = false,
+        var maxTokensForLoaded: Int = 512,
     ) {
         var generateCalls = 0
         var lastRequest: GenerationRequest? = null
         var generateError: Throwable? = null
         var onUnload: (() -> Unit)? = null
+        var diagnostics: List<OpenAiDiagnosticsEntry> = emptyList()
+        // One handler instance per fixture (as in LocalLlmService) so the diagnostics ring rolls.
+        private val handler = LocalOpenAiHandler(
+            statusProvider = { status },
+            modelIdsProvider = { listOf("qwen-local", "gemma-local") },
+            capabilitiesProvider = { capabilities },
+            generateBlocking = { request, onChunk ->
+                generateCalls++
+                lastRequest = request
+                generateError?.let { throw it }
+                if (request.stream) {
+                    val pieces = if (streamPieces.isNotEmpty()) streamPieces else listOf(generated)
+                    pieces.forEach(onChunk)
+                    pieces.joinToString("")
+                } else {
+                    if (request.toolsJson.isNullOrBlank()) onChunk(generated)
+                    generated
+                }
+            },
+            maxTokensForLoaded = { maxTokensForLoaded },
+            nowMillis = { 1_700_000_000_000L },
+            defaultThinkingMode = { defaultThinking },
+            onUnloadRequest = { onUnload?.invoke() },
+            onDiagnostics = { diagnostics = it },
+        )
         val server = LocalHttpServer(0, token) { request, response ->
-            LocalOpenAiHandler(
-                statusProvider = { status },
-                modelIdsProvider = { listOf("qwen-local", "gemma-local") },
-                capabilitiesProvider = { capabilities },
-                generateBlocking = { request, onChunk ->
-                    generateCalls++
-                    lastRequest = request
-                    generateError?.let { throw it }
-                    if (request.stream && request.toolsJson.isNullOrBlank()) {
-                        streamPieces.forEach(onChunk)
-                        streamPieces.joinToString("")
-                    } else {
-                        if (request.toolsJson.isNullOrBlank()) onChunk(generated)
-                        generated
-                    }
-                },
-                nowMillis = { 1_700_000_000_000L },
-                defaultThinkingMode = { defaultThinking },
-                onUnloadRequest = { onUnload?.invoke() },
-            ).handle(request, response)
+            handler.handle(request, response)
         }
         val port: Int = server.start()
 
@@ -280,6 +288,256 @@ class LocalHttpServerTest {
             assertTrue(fixture.lastRequest!!.stream)
         } finally {
             fixture.close()
+        }
+    }
+
+    @Test
+    fun `streaming gemma native tool call fragmented in tiny chunks never leaks tags`() {
+        val raw = "<|tool_call>call:write{path:<|\"|>hello.html<|\"|>,content:<|\"|><!DOCTYPE html>\n<html><body><h1>Hello</h1></body></html><|\"|>}<tool_call|>"
+        val random = java.util.Random(4242)
+        val pieces = ArrayList<String>()
+        var i = 0
+        while (i < raw.length) {
+            val len = 1 + random.nextInt(5)
+            val end = minOf(raw.length, i + len)
+            pieces += raw.substring(i, end)
+            i = end
+        }
+        val fixture = Fixture(streamPieces = pieces)
+        try {
+            val body = JSONObject()
+                .put("model", "gemma-4-e4b-litertlm")
+                .put("stream", true)
+                .put("tool_choice", "auto")
+                .put(
+                    "tools",
+                    org.json.JSONArray()
+                        .put(
+                            JSONObject().put("type", "function").put(
+                                "function",
+                                JSONObject().put("name", "write"),
+                            ),
+                        )
+                        .put(
+                            JSONObject().put("type", "function").put(
+                                "function",
+                                JSONObject().put("name", "read"),
+                            ),
+                        ),
+                )
+                .put(
+                    "messages",
+                    org.json.JSONArray().put(JSONObject().put("role", "user").put("content", "Create hello.html")),
+                )
+                .toString()
+            val reply = fixture.request(
+                "POST",
+                "/v1/chat/completions",
+                body,
+                mapOf("Authorization" to "Bearer secret-token"),
+            )
+            assertEquals(200, reply.status)
+            val frames = reply.body.split("\n\n").map { it.trim() }.filter { it.startsWith("data: ") }
+            val content = StringBuilder()
+            val calls = ArrayList<JSONObject>()
+            frames.forEach { frame ->
+                val payload = frame.removePrefix("data: ").trim()
+                if (payload == "[DONE]") return@forEach
+                val choice = JSONObject(payload).getJSONArray("choices").getJSONObject(0)
+                val delta = choice.optJSONObject("delta") ?: return@forEach
+                if (delta.has("content") && !delta.isNull("content")) {
+                    content.append(delta.getString("content"))
+                }
+                delta.optJSONArray("tool_calls")?.let { arr ->
+                    for (j in 0 until arr.length()) calls += arr.getJSONObject(j)
+                }
+            }
+            assertFalse("raw tool tag must never leak", content.contains("<|tool_call>"))
+            assertFalse("raw closing tag must never leak", content.contains("<tool_call|>"))
+            assertFalse(content.contains("call:write"))
+            assertEquals(1, calls.size)
+            val fn = calls[0].getJSONObject("function")
+            assertEquals("write", fn.getString("name"))
+            val args = JSONObject(fn.getString("arguments"))
+            assertEquals("hello.html", args.getString("path"))
+            assertEquals(
+                "<!DOCTYPE html>\n<html><body><h1>Hello</h1></body></html>",
+                args.getString("content"),
+            )
+            val finish = JSONObject(frames[frames.size - 2].removePrefix("data: ").trim())
+            assertEquals(
+                "tool_calls",
+                finish.getJSONArray("choices").getJSONObject(0).getString("finish_reason"),
+            )
+        } finally {
+            fixture.close()
+        }
+    }
+
+    @Test
+    fun `streaming prose before gemma tool call streams prose then tool delta`() {
+        val raw = "First, I will read the current file.\n<|tool_call>call:read{path:<|\"|>hello.html<|\"|>}<tool_call|>"
+        val pieces = raw.chunked(3)
+        val fixture = Fixture(streamPieces = pieces)
+        try {
+            val body = JSONObject()
+                .put("model", "gemma-4-e4b-litertlm")
+                .put("stream", true)
+                .put(
+                    "tools",
+                    org.json.JSONArray().put(
+                        JSONObject().put("type", "function").put(
+                            "function",
+                            JSONObject().put("name", "read"),
+                        ),
+                    ),
+                )
+                .put(
+                    "messages",
+                    org.json.JSONArray().put(JSONObject().put("role", "user").put("content", "Read it")),
+                )
+                .toString()
+            val reply = fixture.request(
+                "POST",
+                "/v1/chat/completions",
+                body,
+                mapOf("Authorization" to "Bearer secret-token"),
+            )
+            assertEquals(200, reply.status)
+            val frames = reply.body.split("\n\n").map { it.trim() }.filter { it.startsWith("data: ") }
+            val content = StringBuilder()
+            val calls = ArrayList<JSONObject>()
+            frames.forEach { frame ->
+                val payload = frame.removePrefix("data: ").trim()
+                if (payload == "[DONE]") return@forEach
+                val choice = JSONObject(payload).getJSONArray("choices").getJSONObject(0)
+                val delta = choice.optJSONObject("delta") ?: return@forEach
+                if (delta.has("content") && !delta.isNull("content")) {
+                    content.append(delta.getString("content"))
+                }
+                delta.optJSONArray("tool_calls")?.let { arr ->
+                    for (j in 0 until arr.length()) calls += arr.getJSONObject(j)
+                }
+            }
+            assertEquals("First, I will read the current file.\n", content.toString())
+            assertFalse(reply.body.contains("<|tool_call>"))
+            assertEquals(1, calls.size)
+            assertEquals("read", calls[0].getJSONObject("function").getString("name"))
+            assertEquals(
+                "{\"path\":\"hello.html\"}",
+                calls[0].getJSONObject("function").getString("arguments"),
+            )
+            val finish = JSONObject(frames[frames.size - 2].removePrefix("data: ").trim())
+            assertEquals(
+                "tool_calls",
+                finish.getJSONArray("choices").getJSONObject(0).getString("finish_reason"),
+            )
+        } finally {
+            fixture.close()
+        }
+    }
+
+    @Test
+    fun `live unescaped HTML quotes in write_file JSON work non streaming and streaming`() {
+        val html = """
+<!DOCTYPE html>
+<html>
+<head>
+<style>
+body { margin: 0; }
+.container { display: flex; color: rebeccapurple; }
+</style>
+</head>
+<body>
+<a href="#" class="container" onclick="changeColor()">Change color</a>
+<script>function changeColor() { document.body.style.background = "black"; }</script>
+</body>
+</html>
+""".trimIndent() + "\n"
+        val broken = "{\"name\":\"write_file\",\"arguments\":{\"path\":\"index.html\",\"content\":\"$html\"}}"
+        val raw = "<tool_call>$broken</tool_call>"
+        val tools = org.json.JSONArray().put(
+            JSONObject().put("type", "function").put(
+                "function",
+                JSONObject()
+                    .put("name", "write_file")
+                    .put(
+                        "parameters",
+                        JSONObject()
+                            .put("type", "object")
+                            .put(
+                                "properties",
+                                JSONObject()
+                                    .put("path", JSONObject().put("type", "string"))
+                                    .put("content", JSONObject().put("type", "string")),
+                            ),
+                    ),
+            ),
+        )
+        fun body(stream: Boolean): String = JSONObject()
+            .put("model", "gemma-4-e4b-litertlm")
+            .put("stream", stream)
+            .put("tools", tools)
+            .put(
+                "messages",
+                org.json.JSONArray().put(
+                    JSONObject().put("role", "user").put("content", "Write index.html"),
+                ),
+            )
+            .toString()
+        val auth = mapOf("Authorization" to "Bearer secret-token")
+
+        val nonStream = Fixture(streamPieces = emptyList(), generated = raw)
+        try {
+            val reply = nonStream.request("POST", "/v1/chat/completions", body(false), auth)
+            assertEquals(reply.body, 200, reply.status)
+            val choice = reply.json().getJSONArray("choices").getJSONObject(0)
+            assertEquals("tool_calls", choice.getString("finish_reason"))
+            val message = choice.getJSONObject("message")
+            assertTrue(message.isNull("content"))
+            val call = message.getJSONArray("tool_calls").getJSONObject(0)
+            assertEquals("write_file", call.getJSONObject("function").getString("name"))
+            val args = JSONObject(call.getJSONObject("function").getString("arguments"))
+            assertEquals("index.html", args.getString("path"))
+            assertEquals(html, args.getString("content"))
+        } finally {
+            nonStream.close()
+        }
+
+        val stream = Fixture(streamPieces = raw.chunked(5), generated = raw)
+        try {
+            val reply = stream.request("POST", "/v1/chat/completions", body(true), auth)
+            assertEquals(reply.body, 200, reply.status)
+            val frames = reply.body.split("\n\n").map { it.trim() }.filter { it.startsWith("data: ") }
+            val eventJson = frames.filter { it.startsWith("data: {") }
+                .map { JSONObject(it.removePrefix("data: ").trim()) }
+            val toolDelta = eventJson.firstOrNull { chunk ->
+                chunk.getJSONArray("choices").getJSONObject(0)
+                    .getJSONObject("delta").has("tool_calls")
+            }
+            assertTrue("expected tool_calls delta in ${reply.body}", toolDelta != null)
+            val call = toolDelta!!.getJSONArray("choices").getJSONObject(0)
+                .getJSONObject("delta").getJSONArray("tool_calls").getJSONObject(0)
+            assertEquals("write_file", call.getJSONObject("function").getString("name"))
+            val args = JSONObject(call.getJSONObject("function").getString("arguments"))
+            assertEquals("index.html", args.getString("path"))
+            assertEquals(html, args.getString("content"))
+            assertTrue(call.getJSONObject("function").getString("arguments").contains("class=\\\"container\\\""))
+            assertTrue(eventJson.any { chunk ->
+                chunk.getJSONArray("choices").getJSONObject(0).optString("finish_reason") == "tool_calls"
+            })
+            assertFalse(eventJson.any { chunk ->
+                val delta = chunk.getJSONArray("choices").getJSONObject(0).optJSONObject("delta")
+                val content = if (delta != null && !delta.isNull("content")) {
+                    delta.optString("content")
+                } else {
+                    ""
+                }
+                content.contains("<html") || content.contains("<tool_call") || content.contains("<!DOCTYPE")
+            })
+            assertTrue(frames.last().startsWith("data: [DONE]"))
+        } finally {
+            stream.close()
         }
     }
 
@@ -916,6 +1174,158 @@ class LocalHttpServerTest {
             }
             assertEquals("Answer", offContent)
             assertEquals(false, fixture.lastRequest!!.enableThinking)
+        } finally {
+            fixture.close()
+        }
+    }
+
+    private fun toolBody(extra: JSONObject.() -> Unit): String = JSONObject()
+        .put("model", "qwen-local")
+        .put(
+            "messages",
+            org.json.JSONArray().put(JSONObject().put("role", "user").put("content", "Use a tool")),
+        )
+        .put(
+            "tools",
+            org.json.JSONArray().put(
+                JSONObject().put("type", "function").put(
+                    "function",
+                    JSONObject()
+                        .put("name", "read_file")
+                        .put("parameters", JSONObject().put("type", "object")),
+                ),
+            ),
+        )
+        .apply(extra)
+        .toString()
+
+    @Test
+    fun `tool enabled requests ignore thinking toggle unless explicitly requested`() {
+        // The model-level GUI Thinking toggle is ON.
+        val fixture = Fixture(generated = "Plain tool-capable reply", defaultThinking = true)
+        val auth = mapOf("Authorization" to "Bearer secret-token")
+        try {
+            // Tool requests without an explicit request flag must force thinking OFF so tool calls parse.
+            val automatic = fixture.request("POST", "/v1/chat/completions", toolBody { }, auth)
+            assertEquals(200, automatic.status)
+            assertEquals(false, fixture.lastRequest!!.enableThinking)
+            assertTrue(fixture.lastRequest!!.toolsJson!!.contains("read_file"))
+
+            val streamed = fixture.request("POST", "/v1/chat/completions", toolBody { put("stream", true) }, auth)
+            assertEquals(200, streamed.status)
+            assertEquals(false, fixture.lastRequest!!.enableThinking)
+
+            // Explicit enable_thinking=true always wins, even with tools.
+            val explicitOn = fixture.request(
+                "POST",
+                "/v1/chat/completions",
+                toolBody { put("enable_thinking", true) },
+                auth,
+            )
+            assertEquals(200, explicitOn.status)
+            assertEquals(true, fixture.lastRequest!!.enableThinking)
+
+            // Explicit chat_template_kwargs override is honored too.
+            val kwargsOff = fixture.request(
+                "POST",
+                "/v1/chat/completions",
+                toolBody {
+                    put("chat_template_kwargs", JSONObject().put("enable_thinking", false))
+                },
+                auth,
+            )
+            assertEquals(200, kwargsOff.status)
+            assertEquals(false, fixture.lastRequest!!.enableThinking)
+
+            // Non-tool requests still inherit the GUI/model default.
+            val plain = JSONObject()
+                .put("model", "qwen-local")
+                .put(
+                    "messages",
+                    org.json.JSONArray().put(JSONObject().put("role", "user").put("content", "hi")),
+                )
+                .toString()
+            val inherited = fixture.request("POST", "/v1/chat/completions", plain, auth)
+            assertEquals(200, inherited.status)
+            assertEquals(true, fixture.lastRequest!!.enableThinking)
+        } finally {
+            fixture.close()
+        }
+    }
+
+    @Test
+    fun `handler applies dynamic default output budget and records rolling three turn diagnostics`() {
+        val fixture = Fixture(streamPieces = emptyList(), generated = "short reply")
+        val auth = mapOf("Authorization" to "Bearer secret-token")
+        try {
+            fixture.maxTokensForLoaded = 4096
+            val auto = fixture.request("POST", "/v1/chat/completions", toolBody { }, auth)
+            assertEquals(200, auto.status)
+            assertEquals(ChatContextBudget.defaultMaxOutputTokens(4096), fixture.lastRequest!!.maxTokens)
+            assertEquals(1365, fixture.lastRequest!!.maxTokens)
+
+            fixture.maxTokensForLoaded = 2048
+            val small = fixture.request("POST", "/v1/chat/completions", toolBody { }, auth)
+            assertEquals(200, small.status)
+            assertEquals(682, fixture.lastRequest!!.maxTokens)
+
+            val explicit = fixture.request(
+                "POST",
+                "/v1/chat/completions",
+                toolBody { put("max_tokens", 777) },
+                auth,
+            )
+            assertEquals(200, explicit.status)
+            assertEquals(777, fixture.lastRequest!!.maxTokens)
+
+            // Four completions → ring keeps only the newest 3 with structured diagnostic fields.
+            val plain = JSONObject()
+                .put("model", "qwen-local")
+                .put(
+                    "messages",
+                    org.json.JSONArray().put(JSONObject().put("role", "user").put("content", "hi")),
+                )
+                .toString()
+            repeat(4) { fixture.request("POST", "/v1/chat/completions", plain, auth) }
+            assertEquals(3, fixture.diagnostics.size)
+            val latest = fixture.diagnostics.last()
+            assertEquals("qwen-local", latest.model)
+            assertEquals(0, latest.toolsCount)
+            assertEquals(0, latest.thoughtChars)
+            assertEquals("short reply".length, latest.rawOutputChars)
+            assertEquals(0, latest.parsedToolCallsCount)
+            assertEquals("stop", latest.finishReason)
+            assertTrue(latest.rawHead.isNotBlank())
+            assertTrue(latest.rawTail.isNotBlank())
+        } finally {
+            fixture.close()
+        }
+    }
+
+    @Test
+    fun `malformed tool output never returns a silent empty 200 and diagnostics record tools count`() {
+        val fixture = Fixture(
+            streamPieces = emptyList(),
+            generated = "<tool_call>not a valid call</tool_call>",
+            defaultThinking = true,
+        )
+        val auth = mapOf("Authorization" to "Bearer secret-token")
+        try {
+            val reply = fixture.request("POST", "/v1/chat/completions", toolBody { }, auth)
+            assertEquals(200, reply.status)
+            val choice = reply.json().getJSONArray("choices").getJSONObject(0)
+            val message = choice.getJSONObject("message")
+            assertFalse(message.isNull("content"))
+            val content = message.optString("content")
+            assertTrue("non-zero raw output must never produce empty content", content.isNotBlank())
+            assertEquals(false, fixture.lastRequest!!.enableThinking)
+            assertTrue(fixture.diagnostics.isNotEmpty())
+            val entry = fixture.diagnostics.last()
+            assertEquals(1, entry.toolsCount)
+            assertTrue(entry.rawOutputChars > 0)
+            assertEquals(0, entry.parsedToolCallsCount)
+            assertTrue(entry.rawHead.isNotBlank())
+            assertTrue(entry.format().contains("tools_count: 1"))
         } finally {
             fixture.close()
         }

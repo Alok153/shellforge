@@ -2,6 +2,7 @@ package com.termfold.app.llm
 
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
 
 /**
  * Pure config builders for all three native runtimes. They live outside the Android service so
@@ -51,7 +52,7 @@ data class LlamaNativeConfig(
 
 object LlamaConfigBuilder {
     const val MIN_CONTEXT = 2048
-    const val MAX_CONTEXT = 16384
+    const val MAX_CONTEXT = 32768
     const val DEFAULT_CONTEXT = 4096
     const val GGML_TYPE_F16 = 1
     const val GGML_TYPE_Q4_0 = 2
@@ -98,13 +99,9 @@ object LlamaConfigBuilder {
         // bridge probes OpenCL at load time and falls back to SIMD CPU cleanly when unavailable.
         val gpuMode = wantsGpu
         val threads = if (gpuMode) DEFAULT_GPU_THREADS else config.threads.coerceIn(1, 16)
-        val requestedKv = config.kvCacheType.trim().lowercase()
-        val effectiveKvName = if (gpuMode && (requestedKv.isBlank() || requestedKv == "q8_0" || requestedKv == "q8")) {
-            "f16"
-        } else {
-            config.kvCacheType
-        }
-        val kv = kvType(effectiveKvName)
+        // KV cache type is dictated by the active path: GPU/OpenCL always uses f16, CPU-only
+        // always uses q8_0 so 8 GB devices never allocate an f16 CPU KV cache by accident.
+        val kv = kvType(if (gpuMode) "f16" else "q8_0")
         val threadsBatch = if (gpuMode) DEFAULT_THREADS_BATCH else maxOf(threads, DEFAULT_THREADS_BATCH).coerceAtMost(16)
         val moe = config.nCpuMoe.coerceIn(0, 128)
         val streaming = config.moeStreaming
@@ -152,12 +149,14 @@ data class LiteRtEngineSpec(
     val maxNumTokens: Int,
     val cacheDir: String?,
     val supportsImages: Boolean,
+    val speculativeDecoding: Boolean = false,
 )
 
 object LiteRtConfigBuilder {
     const val MIN_CONTEXT = 512
     const val MAX_CONTEXT = 32768
     const val DEFAULT_CONTEXT = 4096
+    const val DEFAULT_MAX_NUM_TOKENS = 4096
 
     fun build(config: LoadConfig): LiteRtEngineSpec {
         val ctx = config.contextSize.coerceIn(MIN_CONTEXT, MAX_CONTEXT)
@@ -172,11 +171,13 @@ object LiteRtConfigBuilder {
             backend = effectiveBackend,
             threads = config.threads.coerceIn(1, 16),
             contextSize = ctx,
-            maxNumTokens = (config.maxNumTokens ?: ctx).coerceIn(MIN_CONTEXT, MAX_CONTEXT),
+            maxNumTokens = (config.maxNumTokens ?: DEFAULT_MAX_NUM_TOKENS)
+                .coerceIn(MIN_CONTEXT, MAX_CONTEXT),
             cacheDir = config.cacheDir,
-            // Vision is enabled by the +mmproj choice (or "builtin" for imported .litertlm).
+            // Vision is explicitly enabled by the Tune checkbox for .litertlm models.
             supportsImages = config.engine == EngineKind.LITERT_LM &&
                 !config.mmprojPath.isNullOrBlank(),
+            speculativeDecoding = config.speculativeDecoding,
         )
     }
 }
@@ -223,4 +224,37 @@ object MnnConfigBuilder {
 
     fun buildJson(config: LoadConfig, baseConfigJson: String? = null): String =
         build(config, baseConfigJson).toString(2)
+
+    /**
+     * Builds the self-contained runtime config written to
+     * `cacheDir/mnn_runtime/<model_id>/config.json`. The original model `config.json` fields
+     * (`llm_model`, `llm_weight`, `llm_config`, `tokenizer_file`, ...) are preserved verbatim;
+     * only `tmp_path`, `backend_type`, `precision` and `use_mmap` are overridden. All sibling
+     * model/tokenizer/llm_config files are symlinked into [runtimeDir] so relative paths work.
+     */
+    fun buildRuntime(
+        config: LoadConfig,
+        baseConfigJson: String? = null,
+        validation: MnnBundleValidation? = null,
+        runtimeDir: File,
+        tmpDir: File,
+    ): JSONObject {
+        val out = runCatching {
+            if (baseConfigJson.isNullOrBlank()) JSONObject() else JSONObject(baseConfigJson)
+        }.getOrElse { JSONObject() }
+        val precision = config.precision.lowercase().let {
+            if (it == "medium" || it == "high") it else "low"
+        }
+        val backend = when (config.backend) {
+            BackendPreference.GPU, BackendPreference.HYBRID -> "opencl"
+            else -> "cpu"
+        }
+        out.put("tmp_path", tmpDir.absolutePath)
+        out.put("backend_type", backend)
+        out.put("precision", precision)
+        out.put("use_mmap", config.useMmap)
+        return out
+    }
+
+    fun runtimeConfigFile(runtimeDir: File): File = File(runtimeDir, "config.json")
 }

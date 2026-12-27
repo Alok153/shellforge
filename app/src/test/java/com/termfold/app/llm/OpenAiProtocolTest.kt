@@ -227,6 +227,21 @@ class OpenAiProtocolTest {
     }
 
     @Test
+    fun `parseToolCalls understands gemma 4 call syntax and native tags`() {
+        val raw = "<|tool_call>call:write{path:<|\"|>hello.html<|\"|>,content:<|\"|><!DOCTYPE html>\n<html><body><h1>Hello</h1></body></html><|\"|>,count:2,flag:true,nested:{a:1},list:[1,false,null]}<tool_call|>"
+        val calls = OpenAiProtocol.parseToolCalls(raw, setOf("write"))
+        assertEquals(1, calls.size)
+        assertEquals("write", calls[0].name)
+        val args = JSONObject(calls[0].arguments)
+        assertEquals("hello.html", args.getString("path"))
+        assertEquals("<!DOCTYPE html>\n<html><body><h1>Hello</h1></body></html>", args.getString("content"))
+        assertEquals(2, args.getInt("count"))
+        assertTrue(args.getBoolean("flag"))
+        assertEquals(1, args.getJSONObject("nested").getInt("a"))
+        assertEquals(3, args.getJSONArray("list").length())
+    }
+
+    @Test
     fun `route converts model tool JSON only when tools were sent`() {
         val request = GenerationRequest(messages = listOf(ChatMessage("user", "hi")), toolsJson = toolsJson)
         val toolText = "{\"tool_calls\":[{\"name\":\"read_file\",\"arguments\":{\"path\":\"a\"}}]}"
@@ -524,5 +539,322 @@ class OpenAiProtocolTest {
         assertTrue(parts.none { it.reasoning })
         assertEquals("Shown answer", parts.joinToString("") { it.text }.trim())
         assertFalse(parts.joinToString("") { it.text }.contains("think"))
+    }
+
+    @Test
+    fun `tool parser handles singular envelope and raw declared standalone calls`() {
+        val singular = OpenAiProtocol.parseToolCalls(
+            "Sure.\n<tool_call>{\"tool_call\":{\"name\":\"read_file\",\"arguments\":{\"path\":\"src/Main.kt\"}}}</tool_call>",
+            declaredTools = setOf("read_file"),
+        )
+        assertEquals(1, singular.size)
+        assertEquals("read_file", singular[0].name)
+        assertEquals("{\"path\":\"src/Main.kt\"}", singular[0].arguments)
+        assertEquals("function", singular[0].type)
+
+        val raw = "{\"name\":\"read_file\",\"arguments\":{\"path\":\"a.kt\"}}"
+        val declared = OpenAiProtocol.parseToolCalls(raw, declaredTools = setOf("read_file"))
+        assertEquals(1, declared.size)
+        assertEquals("read_file", declared[0].name)
+        assertEquals("{\"path\":\"a.kt\"}", declared[0].arguments)
+        assertTrue(declared[0].id.startsWith("call_"))
+
+        // Standalone objects are ignored unless their function name was declared by the request.
+        assertTrue(OpenAiProtocol.parseToolCalls(raw, declaredTools = setOf("list_dir")).isEmpty())
+        assertTrue(
+            OpenAiProtocol.parseToolCalls(
+                "{\"name\":\"not_a_tool\",\"arguments\":{}}",
+                declaredTools = setOf("read_file"),
+            ).isEmpty(),
+        )
+        // A plain parameters object without a tool name is never mistaken for a tool call.
+        assertTrue(OpenAiProtocol.parseToolCalls("{\"path\":\"a.kt\"}", declaredTools = setOf("read_file")).isEmpty())
+
+        val envelopeRaw = OpenAiProtocol.parseToolCalls(
+            "{\"tool_call\":{\"name\":\"read_file\",\"arguments\":{\"path\":\"nested\"}}}",
+            declaredTools = setOf("read_file"),
+        )
+        assertEquals("nested", JSONObject(envelopeRaw.single().arguments).getString("path"))
+    }
+
+    @Test
+    fun `tool parser extracts fenced multiline escaped HTML arguments intact`() {
+        val html = """
+            <!DOCTYPE html>
+            <html lang="en">
+            <head><title>Broken "page"</title></head>
+            <body class='main'>
+              <h1>Status &amp; details</h1>
+              <p>Line with "quotes", backslash \\ and braces {"nested": [1, 2]}</p>
+            </body>
+            </html>
+        """.trimIndent()
+        val args = JSONObject()
+            .put("path", "site/index.html")
+            .put("content", html)
+            .put("overwrite", true)
+        val rawJson = JSONObject()
+            .put("name", "write_file")
+            .put("arguments", args)
+            .toString()
+        assertTrue("escaped HTML should include newline escapes", rawJson.contains("\\n"))
+        val fenced = "I will write the page.\n```json\n$rawJson\n```"
+
+        val calls = OpenAiProtocol.parseToolCalls(fenced, declaredTools = setOf("write_file"))
+        assertEquals(1, calls.size)
+        val call = calls.single()
+        assertEquals("write_file", call.name)
+        assertTrue("arguments must be a JSON-encoded string", call.arguments.startsWith("{"))
+        val parsedArgs = JSONObject(call.arguments)
+        assertEquals("site/index.html", parsedArgs.getString("path"))
+        assertEquals(html, parsedArgs.getString("content"))
+        assertTrue(parsedArgs.getBoolean("overwrite"))
+
+        // Raw (non-fenced) escaped HTML JSON is also balanced without truncating at braces in strings.
+        val rawCalls = OpenAiProtocol.parseToolCalls(rawJson, declaredTools = setOf("write_file"))
+        assertEquals(1, rawCalls.size)
+        assertEquals(html, JSONObject(rawCalls.single().arguments).getString("content"))
+
+        // Arguments provided as a JSON string are normalized to a valid JSON string.
+        val stringArgs = JSONObject()
+            .put("name", "write_file")
+            .put("arguments", "{\"path\":\"b.html\",\"content\":\"<p>hi</p>\"}")
+            .toString()
+        val normalized = OpenAiProtocol.parseToolCalls(stringArgs, declaredTools = setOf("write_file")).single()
+        assertEquals("b.html", JSONObject(normalized.arguments).getString("path"))
+        assertEquals("<p>hi</p>", JSONObject(normalized.arguments).getString("content"))
+    }
+
+    @Test
+    fun `Gemma 4 tool instructions prefer angle quote literals and route hints through adaptMessages`() {
+        val hint = OpenAiProtocol.toolInstructions(
+            toolsJson,
+            "\"auto\"",
+            "gemma-4-e4b-litertlm",
+        ).orEmpty()
+        assertTrue(hint.contains("<|tool_call>call:"))
+        assertTrue(hint.contains("<|\"|>"))
+        assertTrue(hint.contains("<tool_call|>"))
+        assertFalse(hint.contains("escape quotes in multi-line HTML"))
+
+        val adapted = OpenAiProtocol.adaptMessages(
+            GenerationRequest(
+                model = "gemma-4-e4b-litertlm",
+                messages = listOf(ChatMessage("user", "edit file")),
+                toolsJson = toolsJson,
+            ),
+        )
+        assertEquals("system", adapted.first().role)
+        assertTrue(adapted.first().content.contains("<|\"|>"))
+
+        val qwen = OpenAiProtocol.toolInstructions(toolsJson, null, "qwen3.5-local").orEmpty()
+        assertTrue(qwen.contains("escape quotes in multi-line HTML"))
+        assertFalse(qwen.contains("<|\"|>"))
+    }
+
+    @Test
+    fun `live unescaped html quotes and raw newlines in write_file JSON repair to strict arguments`() {
+        val html = """
+<!DOCTYPE html>
+<html>
+<head>
+<style>
+body { margin: 0; font-family: sans-serif; }
+.container { display: flex; color: #222; }
+</style>
+</head>
+<body>
+<a href="#" class="container" onclick="changeColor()">Change color</a>
+<script>
+function changeColor() { document.body.style.background = "black"; }
+</script>
+</body>
+</html>
+""".trimIndent() + "\n"
+        val brokenArguments = "{\"path\":\"index.html\",\"content\":\"$html\"}"
+        val rawJson = "{\"name\":\"write_file\",\"arguments\":$brokenArguments}"
+        val tools = JSONArray().put(
+            JSONObject().put("type", "function").put(
+                "function",
+                JSONObject()
+                    .put("name", "write_file")
+                    .put(
+                        "parameters",
+                        JSONObject()
+                            .put("type", "object")
+                            .put(
+                                "properties",
+                                JSONObject()
+                                    .put("path", JSONObject().put("type", "string"))
+                                    .put("content", JSONObject().put("type", "string")),
+                            ),
+                    ),
+            ),
+        ).toString()
+        val request = GenerationRequest(
+            model = "gemma-4-e4b-litertlm",
+            messages = listOf(ChatMessage("user", "Write index.html with a button")),
+            toolsJson = tools,
+        )
+
+        fun assertCall(call: ToolCall) {
+            assertEquals("write_file", call.name)
+            val args = JSONObject(call.arguments)
+            assertEquals("index.html", args.getString("path"))
+            assertEquals(html, args.getString("content"))
+            assertTrue(call.arguments.contains("class=\\\"container\\\""))
+            assertTrue(call.arguments.contains("onclick=\\\"changeColor()\\\""))
+            assertTrue(call.arguments.contains("href=\\\"#\\\""))
+            assertTrue(call.arguments.contains("\\n"))
+        }
+
+        // Non-streaming tag form.
+        val routed = OpenAiProtocol.route(request, "<tool_call>$rawJson</tool_call>")
+        assertEquals("tool_calls", routed.finishReason)
+        assertEquals("", routed.content)
+        assertEquals(1, routed.toolCalls.size)
+        assertCall(routed.toolCalls.single())
+
+        // Streaming tag form split into tiny chunks.
+        val tagParser = OpenAiProtocol.ToolCallStreamParser(setOf("write_file"), enabled = true)
+        val tagEvents = ArrayList<ToolStreamEvent>()
+        val tagged = "Thinking...\n<tool_call>$rawJson</tool_call>"
+        tagged.chunked(5).forEach { tagEvents += tagParser.feed(it) }
+        tagEvents += tagParser.finish()
+        assertTrue(tagParser.sawToolCalls)
+        val tagCalls = tagEvents.filterIsInstance<ToolStreamEvent.Calls>().flatMap { it.calls }
+        assertEquals(1, tagCalls.size)
+        assertCall(tagCalls.single())
+        assertTrue(
+            tagEvents.filterIsInstance<ToolStreamEvent.Content>().none {
+                it.text.contains("<tool_call>") || it.text.contains("function.arguments")
+            },
+        )
+
+        // Streaming JSON envelope form exercises StreamEndScanner boundary detection.
+        val envelope = "{\"tool_calls\":[{\"name\":\"write_file\",\"arguments\":$brokenArguments}]}"
+        val jsonParser = OpenAiProtocol.ToolCallStreamParser(setOf("write_file"), enabled = true)
+        val jsonEvents = ArrayList<ToolStreamEvent>()
+        envelope.chunked(3).forEach { jsonEvents += jsonParser.feed(it) }
+        jsonEvents += jsonParser.finish()
+        assertTrue(jsonParser.sawToolCalls)
+        val jsonCalls = jsonEvents.filterIsInstance<ToolStreamEvent.Calls>().flatMap { it.calls }
+        assertEquals(1, jsonCalls.size)
+        assertCall(jsonCalls.single())
+        assertTrue(jsonEvents.filterIsInstance<ToolStreamEvent.Content>().isEmpty())
+
+        // A second key after the broken HTML value still finds the proper string boundary.
+        val followed = "{\"tool_calls\":[{\"name\":\"write_file\",\"arguments\":" +
+            "{\"content\":\"<a href=\"#\" class=\"container\" onclick=\"changeColor()\">x</a>\n\"," +
+            "\"path\":\"index.html\",\"overwrite\":true}}]}"
+        val followedCalls = OpenAiProtocol.parseToolCalls(followed, setOf("write_file"))
+        assertEquals(1, followedCalls.size)
+        val followedArgs = JSONObject(followedCalls.single().arguments)
+        assertEquals(
+            "<a href=\"#\" class=\"container\" onclick=\"changeColor()\">x</a>\n",
+            followedArgs.getString("content"),
+        )
+        assertEquals("index.html", followedArgs.getString("path"))
+        assertTrue(followedArgs.getBoolean("overwrite"))
+    }
+
+    @Test
+    fun `non streaming and SSE tool completions keep strict OpenAI shape and finish reason`() {
+        val tools = JSONArray().put(
+            JSONObject().put("type", "function").put(
+                "function",
+                JSONObject()
+                    .put("name", "write_file")
+                    .put(
+                        "parameters",
+                        JSONObject()
+                            .put("type", "object")
+                            .put(
+                                "properties",
+                                JSONObject()
+                                    .put("path", JSONObject().put("type", "string"))
+                                    .put("content", JSONObject().put("type", "string")),
+                            ),
+                    ),
+            ),
+        ).toString()
+        val request = GenerationRequest(
+            messages = listOf(ChatMessage("user", "Write the page")),
+            toolsJson = tools,
+        )
+        val generated = """
+            ```json
+            {"name":"write_file","arguments":{"path":"index.html","content":"<h1>Hi</h1>\n<p>line 2</p>"}}
+            ```
+        """.trimIndent()
+        val routed = OpenAiProtocol.route(request, generated)
+        assertEquals("tool_calls", routed.finishReason)
+        assertEquals("", routed.content)
+        assertEquals(1, routed.toolCalls.size)
+        val call = routed.toolCalls.single()
+        assertEquals("write_file", call.name)
+        assertEquals("index.html", JSONObject(call.arguments).getString("path"))
+        assertEquals("<h1>Hi</h1>\n<p>line 2</p>", JSONObject(call.arguments).getString("content"))
+
+        // Non-streaming chat.completion.
+        val completion = JSONObject(
+            OpenAiProtocol.completionJson("chatcmpl-1", 123L, "qwen", routed, 10, 20),
+        )
+        val choice = completion.getJSONArray("choices").getJSONObject(0)
+        assertEquals("tool_calls", choice.getString("finish_reason"))
+        val message = choice.getJSONObject("message")
+        assertEquals("assistant", message.getString("role"))
+        assertTrue("content must be JSON null for tool calls", message.isNull("content"))
+        val wireCall = message.getJSONArray("tool_calls").getJSONObject(0)
+        assertEquals("function", wireCall.getString("type"))
+        assertTrue(wireCall.getString("id").isNotBlank())
+        assertTrue(wireCall.getString("id").startsWith("call_"))
+        assertEquals("write_file", wireCall.getJSONObject("function").getString("name"))
+        val wireArgs = wireCall.getJSONObject("function").get("arguments")
+        assertTrue("function.arguments must be a JSON-encoded string", wireArgs is String)
+        assertEquals(
+            "<h1>Hi</h1>\n<p>line 2</p>",
+            JSONObject(wireArgs as String).getString("content"),
+        )
+
+        // Buffered SSE stream with delta.tool_calls, finish_reason and [DONE].
+        val events = OpenAiProtocol.streamEventsForRouted("chatcmpl-1", 123L, "qwen", routed)
+        assertEquals(3, events.size)
+        val first = JSONObject(events[0].removePrefix("data: ").trim())
+        assertEquals("chat.completion.chunk", first.getString("object"))
+        val deltaChoice = first.getJSONArray("choices").getJSONObject(0)
+        assertTrue(deltaChoice.isNull("finish_reason"))
+        val delta = deltaChoice.getJSONObject("delta")
+        assertEquals("assistant", delta.getString("role"))
+        assertTrue(delta.isNull("content"))
+        val deltaCall = delta.getJSONArray("tool_calls").getJSONObject(0)
+        assertEquals(0, deltaCall.getInt("index"))
+        assertEquals("function", deltaCall.getString("type"))
+        assertTrue(deltaCall.getString("id").startsWith("call_"))
+        val deltaFn = deltaCall.getJSONObject("function")
+        assertEquals("write_file", deltaFn.getString("name"))
+        val deltaArgs = deltaFn.get("arguments")
+        assertTrue(deltaArgs is String)
+        assertEquals("<h1>Hi</h1>\n<p>line 2</p>", JSONObject(deltaArgs as String).getString("content"))
+        assertFalse(
+            "raw generated tool syntax must not leak into content deltas",
+            events.joinToString("").contains("```json"),
+        )
+
+        val finish = JSONObject(events[1].removePrefix("data: ").trim())
+        assertEquals(
+            "tool_calls",
+            finish.getJSONArray("choices").getJSONObject(0).getString("finish_reason"),
+        )
+        assertEquals(OpenAiProtocol.SSE_DONE, events[2])
+
+        // Undeclared standalone name falls back to ordinary prose, not a bogus tool call.
+        val undeclared = OpenAiProtocol.route(
+            request,
+            "{\"name\":\"delete_everything\",\"arguments\":{}}",
+        )
+        assertTrue(undeclared.toolCalls.isEmpty())
+        assertEquals("stop", undeclared.finishReason)
+        assertTrue(undeclared.content.contains("delete_everything"))
     }
 }

@@ -79,7 +79,12 @@ class ConfigBuildersTest {
         assertTrue(low.environment.isEmpty())
         assertFalse(low.useMmap)
         assertEquals(LlamaConfigBuilder.FLASH_ATTN_DISABLED, low.flashAttention)
-        assertEquals(LlamaConfigBuilder.GGML_TYPE_F16, low.kvTypeK)
+        assertEquals(
+            "CPU-only loads always use q8_0 KV even when f16 is requested",
+            LlamaConfigBuilder.GGML_TYPE_Q8_0,
+            low.kvTypeK,
+        )
+        assertEquals(LlamaConfigBuilder.GGML_TYPE_Q8_0, low.kvTypeV)
         assertEquals(32, low.nCpuMoeLayers)
         assertEquals(LlamaConfigBuilder.MOE_EXPERT_PATTERN, low.moeTensorPattern)
 
@@ -90,19 +95,56 @@ class ConfigBuildersTest {
                 nCpuMoe = 1000,
             ),
         )
-        assertEquals(16384, high.contextSize)
+        assertEquals(32768, high.contextSize)
         assertEquals(16, high.threads)
         assertEquals(16, high.threadsBatch)
         assertEquals(512, high.batch)
         assertEquals(256, high.ubatch)
         assertEquals(0, high.gpuLayers)
-        assertEquals(LlamaConfigBuilder.GGML_TYPE_Q4_0, high.kvTypeK)
+        assertEquals(
+            "CPU-only loads force q8_0 KV even when q4_0 is requested",
+            LlamaConfigBuilder.GGML_TYPE_Q8_0,
+            high.kvTypeK,
+        )
         assertEquals(128, high.nCpuMoeLayers)
 
         assertEquals(LlamaConfigBuilder.GGML_TYPE_Q8_0, LlamaConfigBuilder.kvType("unknown"))
         assertEquals(LlamaConfigBuilder.GGML_TYPE_Q4_0, LlamaConfigBuilder.kvType("Q4"))
         assertTrue(LlamaConfigBuilder.kvBytesPerToken("f16") > LlamaConfigBuilder.kvBytesPerToken("q8_0"))
         assertTrue(LlamaConfigBuilder.kvBytesPerToken("q8_0") > LlamaConfigBuilder.kvBytesPerToken("q4_0"))
+    }
+
+    @Test
+    fun `KV cache type is dictated by path f16 for GPU OpenCL and q8_0 for CPU only`() {
+        val gpuRequestedQ8 = LlamaConfigBuilder.build(
+            load(EngineKind.LLAMA_CPP, backend = BackendPreference.GPU).copy(kvCacheType = "q8_0"),
+        )
+        assertEquals(LlamaConfigBuilder.GGML_TYPE_F16, gpuRequestedQ8.kvTypeK)
+        assertEquals(LlamaConfigBuilder.GGML_TYPE_F16, gpuRequestedQ8.kvTypeV)
+        assertTrue(gpuRequestedQ8.openClRequested)
+        assertEquals(99, gpuRequestedQ8.gpuLayers)
+
+        val hybridRequestedQ4 = LlamaConfigBuilder.build(
+            load(EngineKind.LLAMA_CPP, backend = BackendPreference.HYBRID).copy(kvCacheType = "q4_0"),
+        )
+        assertEquals(LlamaConfigBuilder.GGML_TYPE_F16, hybridRequestedQ4.kvTypeK)
+        assertEquals(LlamaConfigBuilder.GGML_TYPE_F16, hybridRequestedQ4.kvTypeV)
+        assertTrue(hybridRequestedQ4.openClRequested)
+
+        val autoRequestedQ4 = LlamaConfigBuilder.build(
+            load(EngineKind.LLAMA_CPP, backend = BackendPreference.AUTO).copy(kvCacheType = "q4_0"),
+        )
+        assertEquals(LlamaConfigBuilder.GGML_TYPE_F16, autoRequestedQ4.kvTypeK)
+        assertEquals(LlamaConfigBuilder.GGML_TYPE_F16, autoRequestedQ4.kvTypeV)
+
+        val cpuRequestedF16 = LlamaConfigBuilder.build(
+            load(EngineKind.LLAMA_CPP, backend = BackendPreference.CPU).copy(kvCacheType = "f16"),
+        )
+        assertEquals(LlamaConfigBuilder.GGML_TYPE_Q8_0, cpuRequestedF16.kvTypeK)
+        assertEquals(LlamaConfigBuilder.GGML_TYPE_Q8_0, cpuRequestedF16.kvTypeV)
+        assertFalse(cpuRequestedF16.openClRequested)
+        assertEquals(0, cpuRequestedF16.gpuLayers)
+        assertTrue(cpuRequestedF16.environment.isEmpty())
     }
 
     @Test

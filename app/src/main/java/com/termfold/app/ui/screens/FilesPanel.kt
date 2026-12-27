@@ -94,6 +94,8 @@ fun FilesWorkspace(
     filesOpen: Boolean,
     onCloseFiles: () -> Unit,
     wide: Boolean,
+    openFileRequest: String? = null,
+    onOpenFileRequestConsumed: () -> Unit = {},
     content: @Composable () -> Unit,
 ) {
     val root = folder?.path?.takeIf { it.isNotBlank() }?.let(::File)
@@ -120,6 +122,22 @@ fun FilesWorkspace(
             editorDirty = false
         }
         if (!wide) onCloseFiles()
+    }
+
+    // An external request ("Open in Workbench" from a Chat code block) opens a project file.
+    LaunchedEffect(openFileRequest, folder?.id) {
+        val request = openFileRequest ?: return@LaunchedEffect
+        val projectRoot = root ?: return@LaunchedEffect
+        val target = File(request)
+        if (
+            target.isFile &&
+            com.termfold.app.ui.components.CodeBlockActions.isInsideProject(projectRoot, target)
+        ) {
+            openFile(target)
+            onOpenFileRequestConsumed()
+        } else if (folder != null) {
+            onOpenFileRequestConsumed()
+        }
     }
 
     fun closeEditor() {

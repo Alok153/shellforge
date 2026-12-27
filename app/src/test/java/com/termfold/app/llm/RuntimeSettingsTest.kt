@@ -314,7 +314,127 @@ class RuntimeSettingsTest {
         assertEquals(BackendPreference.NPU, npuAllowed.hardwareMode)
         assertEquals(3584, RuntimeSettingsResolver.clampContext(3500))
         assertEquals(2048, RuntimeSettingsResolver.clampContext(10))
-        assertEquals(16384, RuntimeSettingsResolver.clampContext(65_536))
+        assertEquals(32768, RuntimeSettingsResolver.clampContext(65_536))
+        assertEquals(4096, RuntimeSettingsResolver.clampContext(65_536, maxContext = 4096))
+        assertEquals(16384, RuntimeSettingsResolver.clampContext(65_536, maxContext = 16384))
+    }
+
+    @Test
+    fun `device-aware context policy targets 16k on high RAM and 4k on 8 GB devices`() {
+        val gib = 1024L * 1024L * 1024L
+        // 16 GB flagship (iQOO 13 class): 16k default, slider up to 32k.
+        assertTrue(ContextPolicy.isHighRam(16L * gib))
+        assertEquals(16384, ContextPolicy.defaultContextForRam(16L * gib))
+        assertEquals(32768, ContextPolicy.maxContextForRam(16L * gib))
+
+        // Exactly 12 GB threshold also qualifies for high-RAM defaults.
+        assertTrue(ContextPolicy.isHighRam(12L * gib))
+        assertEquals(16384, ContextPolicy.defaultContextForRam(12L * gib))
+        assertEquals(32768, ContextPolicy.maxContextForRam(12L * gib))
+
+        // 8 GB tablet (and 8.5 GB boundary): 4k default and 4k max.
+        assertTrue(ContextPolicy.isLowRam(8L * gib))
+        assertEquals(4096, ContextPolicy.defaultContextForRam(8L * gib))
+        assertEquals(4096, ContextPolicy.maxContextForRam(8L * gib))
+        val boundary = (8.5 * gib).toLong()
+        assertTrue(ContextPolicy.isLowRam(boundary))
+        assertEquals(4096, ContextPolicy.defaultContextForRam(boundary))
+        assertEquals(4096, ContextPolicy.maxContextForRam(boundary))
+
+        // Mid-range devices land at 8k default / 16k max.
+        val mid = 10L * gib
+        assertFalse(ContextPolicy.isHighRam(mid))
+        assertFalse(ContextPolicy.isLowRam(mid))
+        assertEquals(8192, ContextPolicy.defaultContextForRam(mid))
+        assertEquals(16384, ContextPolicy.maxContextForRam(mid))
+
+        // Unknown RAM never claims high-RAM limits.
+        assertEquals(4096, ContextPolicy.defaultContextForRam(0L))
+        assertEquals(16384, ContextPolicy.maxContextForRam(0L))
+
+        // 1-tap "Reduce context to 4k" action chip targets 4k from any larger context.
+        assertEquals(4096, PreflightGuard.reduceTo4kContext(16384))
+        assertEquals(4096, PreflightGuard.reduceTo4kContext(32768))
+        assertEquals(4096, PreflightGuard.reduceTo4kContext(8192))
+        assertNull(PreflightGuard.reduceTo4kContext(4096))
+        assertNull(PreflightGuard.reduceTo4kContext(2048))
+    }
+
+    @Test
+    fun `speculative decoding defaults off and only applies to LiteRT GPU modes`() {
+        val defaults = RuntimeSettingsResolver.resolve(
+            stored = null,
+            defaultBackend = BackendPreference.AUTO,
+            defaultContext = 4096,
+            defaultIncludeVision = false,
+            engine = EngineKind.LITERT_LM,
+            supportsThinking = false,
+            isMoe = false,
+            streamingEligible = false,
+            npuSupported = false,
+        )
+        assertFalse(defaults.speculativeDecoding)
+
+        fun resolveFor(
+            engine: EngineKind,
+            backend: BackendPreference,
+            stored: ModelRuntimeSettings?,
+        ) = RuntimeSettingsResolver.resolve(
+            stored = stored,
+            defaultBackend = backend,
+            defaultContext = 4096,
+            defaultIncludeVision = false,
+            engine = engine,
+            supportsThinking = false,
+            isMoe = false,
+            streamingEligible = false,
+            npuSupported = true,
+        ).speculativeDecoding
+
+        // On, persisted setting enables MTP for LiteRT GPU/Hybrid/Auto.
+        assertTrue(resolveFor(EngineKind.LITERT_LM, BackendPreference.GPU, ModelRuntimeSettings(speculativeDecoding = true)))
+        assertTrue(resolveFor(EngineKind.LITERT_LM, BackendPreference.AUTO, ModelRuntimeSettings(speculativeDecoding = true)))
+        assertTrue(
+            resolveFor(
+                EngineKind.LITERT_LM,
+                BackendPreference.HYBRID,
+                ModelRuntimeSettings(speculativeDecoding = true),
+            ),
+        )
+        // CPU and NPU never enable GPU speculative decoding.
+        assertFalse(resolveFor(EngineKind.LITERT_LM, BackendPreference.CPU, ModelRuntimeSettings(speculativeDecoding = true)))
+        assertFalse(resolveFor(EngineKind.LITERT_LM, BackendPreference.NPU, ModelRuntimeSettings(speculativeDecoding = true)))
+        // Other engines ignore the LiteRT-only toggle.
+        assertFalse(resolveFor(EngineKind.LLAMA_CPP, BackendPreference.GPU, ModelRuntimeSettings(speculativeDecoding = true)))
+
+        // Persistence round-trips the toggle and cleared defaults are removed from disk.
+        val stored = ModelRuntimeSettings(speculativeDecoding = true)
+        assertNotNull(stored.toJson().opt("speculativeDecoding"))
+        assertTrue(ModelRuntimeSettings.fromJson(stored.toJson()).speculativeDecoding == true)
+        assertTrue(stored.isDefault.not())
+        assertFalse(ModelRuntimeSettings.fromJson(org.json.JSONObject("{}")).speculativeDecoding == true)
+
+        // Config builder forwards the toggle into the LiteRT engine spec.
+        val spec = LiteRtConfigBuilder.build(
+            LoadConfig(
+                modelPath = "/models/gemma.litertlm",
+                modelId = "gemma",
+                engine = EngineKind.LITERT_LM,
+                backend = BackendPreference.GPU,
+                speculativeDecoding = true,
+            ),
+        )
+        assertTrue(spec.speculativeDecoding)
+        assertFalse(
+            LiteRtConfigBuilder.build(
+                LoadConfig(
+                    modelPath = "/models/gemma.litertlm",
+                    modelId = "gemma",
+                    engine = EngineKind.LITERT_LM,
+                    backend = BackendPreference.GPU,
+                ),
+            ).speculativeDecoding,
+        )
     }
 
     @Test
@@ -412,9 +532,11 @@ class RuntimeSettingsTest {
         assertEquals(EngineKind.LITERT_LM, profile.engine)
         assertTrue(profile.npuSupported)
         assertTrue(profile.visionAvailable)
-        assertTrue(profile.defaultIncludeVision)
+        assertFalse("vision toggle is opt-in and defaults OFF", profile.defaultIncludeVision)
         assertEquals(BackendPreference.AUTO, profile.defaultBackend)
-        assertEquals(8192, profile.defaultContext)
+        // 12 GB device => device-aware 16k default and 32k slider cap override entry/catalog 8k.
+        assertEquals(16384, profile.defaultContext)
+        assertEquals(32768, profile.maxContext)
         assertFalse(profile.isMoe)
         assertFalse(profile.streamingEligible)
 
@@ -424,9 +546,37 @@ class RuntimeSettingsTest {
         )
         assertEquals(BackendPreference.NPU, resolved.hardwareMode)
         assertFalse(resolved.includeVision)
-        assertEquals(8192, resolved.contextSize)
+        assertEquals(16384, resolved.contextSize)
         assertNotNull(profile.matchedCard)
         assertNotNull(profile.matchedVariant)
+
+        // 8 GB tablet entry keeps the 4k default and slider cap unless the user overrides it.
+        val lowProfile = EntryRuntimeProfiles.profile(
+            entry = entry,
+            catalog = listOf(moeLite),
+            totalRamBytes = 8L * 1024 * 1024 * 1024,
+            availableStorageBytes = 100L * 1024 * 1024 * 1024,
+            npuAvailable = true,
+        )
+        assertEquals(4096, lowProfile.defaultContext)
+        assertEquals(4096, lowProfile.maxContext)
+        assertEquals(
+            4096,
+            EntryRuntimeProfiles.resolve(
+                lowProfile,
+                ModelRuntimeSettings(contextSize = 16384),
+            ).contextSize,
+        )
+
+        // Without RAM info the catalog/entry default is preserved.
+        val unknownRamProfile = EntryRuntimeProfiles.profile(
+            entry = entry,
+            catalog = listOf(moeLite),
+            totalRamBytes = 0L,
+            availableStorageBytes = 0L,
+        )
+        assertEquals(8192, unknownRamProfile.defaultContext)
+        assertEquals(ModelRuntimeSettings.MAX_CONTEXT, unknownRamProfile.maxContext)
     }
 
     @Test
@@ -443,7 +593,9 @@ class RuntimeSettingsTest {
         assertTrue(source.contains("runtimeSettingsStore.replaceAll(next)"))
         assertTrue(source.contains("preflight.needsLowRamConfirmation"))
         assertTrue(source.contains("PreflightGuard.stepDownContext("))
+        assertTrue(source.contains("PreflightGuard.reduceTo4kContext("))
         assertTrue(source.contains("R.string.local_models_reduce_context"))
+        assertTrue(source.contains("onClick = { updateSettings { it.withContextSize(steppedContext) } }"))
         assertTrue(source.contains("R.string.local_models_load_anyway"))
         assertEquals(
             "both cards click the tune pill",
