@@ -70,7 +70,7 @@ class LocalModelOptimizationTest {
             entry.toLoadConfig(includeVision = resolvedOn.includeVision).mmprojPath,
         )
 
-        // LiteRT text/vision checkboxes are strictly opt-in and default OFF for new models.
+        // LiteRT matched vision cards keep their builtin screenshot-vision default.
         val liteEntry = LocalModelEntry(
             id = "gemma-lite",
             name = "Gemma Lite",
@@ -81,7 +81,7 @@ class LocalModelOptimizationTest {
         )
         val liteProfile = EntryRuntimeProfiles.profile(liteEntry, catalog = emptyList())
         assertTrue(liteProfile.visionAvailable)
-        assertFalse("LiteRT vision is opt-in and defaults OFF", liteProfile.defaultIncludeVision)
+        assertTrue(liteProfile.defaultIncludeVision)
         val liteOff = liteEntry.toLoadConfig(includeVision = false)
         assertNull("vision off must never pass a LiteRT mmproj/builtin projector", liteOff.mmprojPath)
         val liteOn = liteEntry.toLoadConfig(includeVision = true)

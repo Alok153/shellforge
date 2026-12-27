@@ -21,8 +21,6 @@ data class LiveHealth(
     val systemInfo: String? = null,
     val mmprojStatus: String? = null,
     val openClCache: String? = null,
-    val cachedPromptTokens: Int = 0,
-    val prefilledTokens: Int = 0,
     val contextSize: Int = 0,
     val modelBytes: Long = 0L,
     val rssMb: Double = 0.0,
@@ -62,8 +60,6 @@ object LocalHealthProbe {
             systemInfo = optDiagnosticOrNull("system_info"),
             mmprojStatus = optDiagnosticOrNull("mmproj_status"),
             openClCache = optDiagnosticOrNull("open_cl_cache"),
-            cachedPromptTokens = json.optInt("cached_prompt_tokens", 0).coerceAtLeast(0),
-            prefilledTokens = json.optInt("prefilled_tokens", 0).coerceAtLeast(0),
             contextSize = json.optInt("context_size", 0).coerceAtLeast(0),
             modelBytes = json.optLong("model_bytes", 0L).coerceAtLeast(0L),
             rssMb = json.optDouble("rss_mb", 0.0).let { if (it.isFinite() && it > 0.0) it else 0.0 },
@@ -145,10 +141,6 @@ object LocalStatusReconciler {
                 systemInfo = health.systemInfo?.takeIf { it.isNotBlank() } ?: stored.systemInfo,
                 mmprojStatus = health.mmprojStatus?.takeIf { it.isNotBlank() } ?: stored.mmprojStatus,
                 openClCache = health.openClCache?.takeIf { it.isNotBlank() } ?: stored.openClCache,
-                cachedPromptTokens = health.cachedPromptTokens.takeIf { it > 0 }
-                    ?: stored.cachedPromptTokens,
-                prefilledTokens = health.prefilledTokens.takeIf { it > 0 }
-                    ?: stored.prefilledTokens,
                 contextSize = health.contextSize.takeIf { it > 0 } ?: stored.contextSize,
                 modelBytes = health.modelBytes.takeIf { it > 0L } ?: stored.modelBytes,
                 tokensPerSec = health.tokensPerSec.takeIf { it > 0.0 } ?: stored.tokensPerSec,

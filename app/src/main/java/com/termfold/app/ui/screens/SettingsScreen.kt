@@ -97,14 +97,12 @@ fun SettingsScreen(
     onDeleteDefaultSession: (String) -> Unit,
     onRestoreDefaultSessions: () -> Unit,
     onApplyDefaultSessions: ((Int) -> Unit) -> Unit,
-    onSyncLocalPresets: (String) -> Unit = {},
     uiState: SettingsUiState,
     modifier: Modifier = Modifier,
     wide: Boolean = false,
     onMigrateShell: () -> Unit = {},
     onDataRestored: () -> Unit = {},
     onOpenDrawer: () -> Unit = {},
-    onOpenCloudShell: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val status = remember(shellState) { shellStatus(context) }
@@ -267,22 +265,6 @@ fun SettingsScreen(
                 item { Spacer(Modifier.height(8.dp)) }
                 item {
                     SettingsNavRow(
-                        icon = TermFoldIcons.Shield,
-                        title = "API Providers",
-                        subtitle = "Encrypted vault · OpenAI-compatible cloud models",
-                    ) { uiState.page = SettingsPage.Providers }
-                }
-                item { Spacer(Modifier.height(8.dp)) }
-                item {
-                    SettingsNavRow(
-                        icon = TermFoldIcons.Cloud,
-                        title = "Cloud CLI Tools & Skills",
-                        subtitle = "Colab, Kaggle, Hugging Face, Modal, cloudflared, gh · on demand",
-                    ) { uiState.page = SettingsPage.CloudTools }
-                }
-                item { Spacer(Modifier.height(8.dp)) }
-                item {
-                    SettingsNavRow(
                         icon = TermFoldIcons.Sparkle,
                         title = stringResource(R.string.local_models_title),
                         subtitle = stringResource(R.string.local_models_nav_subtitle),
@@ -424,7 +406,6 @@ fun SettingsScreen(
             defaults = defaultSessions,
             onAddDefaultSession = onAddDefaultSession,
             onDeleteDefaultSession = onDeleteDefaultSession,
-            onSyncLocalPresets = onSyncLocalPresets,
             uiState = uiState,
             onBack = { uiState.page = SettingsPage.Main },
             wide = wide,
@@ -543,18 +524,6 @@ fun SettingsScreen(
             onOpenAdb = { uiState.page = SettingsPage.Adb },
             onOpenAndroidTesting = { uiState.page = SettingsPage.AndroidTesting },
             onOpenSandbox = { uiState.page = SettingsPage.Sandbox },
-            wide = wide,
-        )
-
-        SettingsPage.Providers -> ProvidersScreen(
-            onBack = { uiState.page = SettingsPage.Main },
-            wide = wide,
-        )
-
-        SettingsPage.CloudTools -> CloudCliToolsScreen(
-            shellState = shellState,
-            onBack = { uiState.page = SettingsPage.Main },
-            onOpenShell = onOpenCloudShell,
             wide = wide,
         )
     }

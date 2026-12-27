@@ -4,7 +4,6 @@ plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.compose")
-    id("com.google.devtools.ksp")
 }
 
 /*
@@ -264,9 +263,9 @@ dependencies {
     implementation("org.lsposed.hiddenapibypass:hiddenapibypass:6.2")
 
     // Google AI Edge LiteRT-LM: on-device .litertlm runtime for Local Models
-    // (Apache-2.0). 0.21.0 ships 16 KB-aligned ARM64 JNI libraries and requires Kotlin 2.4
-    // metadata support; it brings the GPU (MTP) and speculative-decoding APIs.
-    implementation("com.google.ai.edge.litertlm:litertlm-android:0.21.0")
+    // (Apache-2.0). 0.11.0 is the newest release built with Kotlin metadata compatible with this
+    // project's Kotlin 2.2.x compiler; it ships 16 KB-aligned ARM64 JNI libraries.
+    implementation("com.google.ai.edge.litertlm:litertlm-android:0.11.0")
 
     // Termux's terminal emulator + view, prebuilt with libtermux.so (native PTY) for every ABI.
     // The emulator renders the screen and the view handles gestures, keys and the IME; the native
@@ -276,11 +275,6 @@ dependencies {
     implementation("com.github.termux.termux-app:terminal-view:0.118.3")
 
     implementation("androidx.datastore:datastore-preferences:1.1.7")
-
-    // Room-backed Chat Mode history (threads, messages, search).
-    implementation("androidx.room:room-runtime:2.8.5")
-    implementation("androidx.room:room-ktx:2.8.5")
-    ksp("androidx.room:room-compiler:2.8.5")
     implementation("androidx.documentfile:documentfile:1.0.0")
     implementation("io.coil-kt:coil-compose:2.7.0")
     implementation("io.coil-kt:coil-svg:2.7.0")

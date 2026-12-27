@@ -751,24 +751,4 @@ object TermFoldIcons {
             "M9.8,8.6 L12,10.8 L14.2,8.6",
         )
     }
-
-    /** Speech bubble: Chat Mode and model pickers. */
-    val Chat: ImageVector by lazy {
-        stroked(
-            "Chat",
-            "M5.2,5 H18.8 C19.7,5 20.4,5.7 20.4,6.6 V14.4 C20.4,15.3 19.7,16 18.8,16 H10.8 L6.6,19.4 V16 H5.2 C4.3,16 3.6,15.3 3.6,14.4 V6.6 C3.6,5.7 4.3,5 5.2,5 Z",
-            "M7.4,9.2 H16.6",
-            "M7.4,12.4 H13.6",
-        )
-    }
-
-    /** Box with a downward arrow: install a tool into the environment. */
-    val Install: ImageVector by lazy {
-        stroked(
-            "Install",
-            "M5.2,14.4 V17.4 C5.2,18.2 5.8,18.8 6.6,18.8 H17.4 C18.2,18.8 18.8,18.2 18.8,17.4 V14.4",
-            "M12,4.2 V13.6",
-            "M8.4,10 L12,13.6 L15.6,10",
-        )
-    }
 }

@@ -1,49 +1,34 @@
 package com.termfold.app.llm
 
-import android.os.Process
 import android.util.Base64
-import android.util.Log
 import com.google.ai.edge.litertlm.Backend
-import com.google.ai.edge.litertlm.Content
-import com.google.ai.edge.litertlm.Contents
-import com.google.ai.edge.litertlm.Conversation
-import com.google.ai.edge.litertlm.ConversationConfig
 import com.google.ai.edge.litertlm.Engine
 import com.google.ai.edge.litertlm.EngineConfig
-import com.google.ai.edge.litertlm.ExperimentalApi
-import com.google.ai.edge.litertlm.ExperimentalFlags
-import com.google.ai.edge.litertlm.Message
+import com.google.ai.edge.litertlm.InputData
+import com.google.ai.edge.litertlm.ResponseCallback
 import com.google.ai.edge.litertlm.SamplerConfig
-import com.google.ai.edge.litertlm.SpeculativeDecodingConfig
-import com.google.ai.edge.litertlm.SpeculativeDecodingMode
-import com.google.ai.edge.litertlm.ThinkingConfig
-import kotlinx.coroutines.CancellationException
+import com.google.ai.edge.litertlm.SessionConfig
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.channels.trySendBlocking
-import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.channelFlow
-import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
-import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
 /**
- * Google AI Edge LiteRT-LM backend (`com.google.ai.edge.litertlm:litertlm-android:0.21.0`) for
- * Gemma `.litertlm` packages. Vision is strictly opt-in and never silently uses a CPU sub-backend:
- * GPU vision uses `Backend.GPU`, while CPU/NPU and unchecked-vision loads always set both
- * `visionBackend` and `audioBackend` to null.
+ * Google AI Edge LiteRT-LM backend (`com.google.ai.edge.litertlm:litertlm-android`) for Gemma
+ * `.litertlm` packages. Auto/CPU/GPU/NPU backend selection maps to the library's
+ * `Backend.CPU`, `Backend.GPU` and `Backend.NPU` implementations; optional image attachments are
+ * forwarded as `InputData.Image` for screenshot debugging with vision-capable models.
  */
 class LiteRtLmBackend(
     private val nativeLibraryDir: String? = null,
-    cacheDir: String,
 ) : LocalEngineBackend {
-
-    /** Always an app-private cache directory; LiteRT-LM must never write to shared storage. */
-    private val appCacheDir: String = File(cacheDir)
-        .apply { mkdirs() }
-        .absolutePath
 
     override val engine: EngineKind = EngineKind.LITERT_LM
 
@@ -59,7 +44,7 @@ class LiteRtLmBackend(
     private var loadedBackend: BackendPreference = BackendPreference.CPU
 
     @Volatile
-    private var activeConversation: Conversation? = null
+    private var activeSession: com.google.ai.edge.litertlm.Session? = null
 
     @Volatile
     private var tokensPerSec: Double = 0.0
@@ -90,32 +75,48 @@ class LiteRtLmBackend(
             )
             val (created, winner) = try {
                 LiteRtFallback.runAttempts(attempts) { attempt ->
-                    createInitializedEngine(spec, attempt)
+                    val backend: Backend = when (attempt.backend) {
+                        BackendPreference.GPU -> Backend.GPU()
+                        BackendPreference.NPU -> {
+                            val dir = nativeLibraryDir?.takeIf { it.isNotBlank() }
+                                ?: throw IllegalStateException(
+                                    "LiteRT-LM NPU backend needs the app native library directory",
+                                )
+                            Backend.NPU(dir)
+                        }
+                        else -> Backend.CPU(spec.threads)
+                    }
+                    // Vision runs on CPU so screenshot vision works even when the main backend is
+                    // GPU/NPU; the CPU fallback retries text-only if the vision CPU backend fails.
+                    val visionBackend: Backend? = if (attempt.includeVision) {
+                        Backend.CPU(spec.threads.coerceAtMost(4))
+                    } else {
+                        null
+                    }
+                    val engineConfig = EngineConfig(
+                        spec.modelPath,
+                        backend,
+                        visionBackend,
+                        // Audio is deliberately disabled: the app is text/vision only.
+                        null,
+                        spec.maxNumTokens,
+                        if (attempt.includeVision) 4 else null,
+                        spec.cacheDir,
+                    )
+                    val engine = Engine(engineConfig)
+                    try {
+                        engine.initialize()
+                    } catch (t: Throwable) {
+                        // Always close a failed GPU/vision engine before retrying a fresh config.
+                        runCatching { engine.close() }
+                        throw t
+                    }
+                    engine
                 }
             } catch (t: Throwable) {
-                if (t is CancellationException) throw t
-                val failure = t as? LiteRtAttemptsException
-                val diagnostics = buildString {
-                    if (failure != null) {
-                        failure.failures.forEachIndexed { index, item ->
-                            if (index > 0) append('\n')
-                            append("Backend attempt [").append(item.attempt.label)
-                            if (item.attempt.includeVision) append(" · vision GPU")
-                            append("] ")
-                            append(item.error.message?.takeIf { it.isNotBlank() }
-                                ?: item.error.javaClass.simpleName)
-                        }
-                    } else {
-                        append(t.message ?: t.javaClass.simpleName)
-                    }
-                    val logcat = LiteRtLogcat.capture()
-                    if (logcat.isNotBlank()) {
-                        append('\n').append(LiteRtLogcat.HEADER).append('\n').append(logcat)
-                    }
-                }
-                throw LiteRtInitializationException(
-                    "LiteRT-LM failed to initialize the model.",
-                    diagnostics,
+                throw IllegalStateException(
+                    LocalLlmErrors.fromThrowable(t, "LiteRT-LM failed to initialize the model.").message,
+                    t,
                 )
             }
             synchronized(lock) {
@@ -131,77 +132,6 @@ class LiteRtLmBackend(
         }
     }
 
-    /**
-     * Builds and initializes one LiteRT-LM engine for [attempt]. When GPU initialization fails
-     * with `maxNumTokens > 4096`, retries once at 4096. Never closes a failed engine handle:
-     * LiteRT-LM 0.21 can crash or corrupt state if `close()` runs after a failed `initialize()`.
-     */
-    @OptIn(ExperimentalApi::class)
-    private fun createInitializedEngine(
-        spec: LiteRtEngineSpec,
-        attempt: LiteRtAttempt,
-    ): Engine {
-        val backend: Backend = when (attempt.backend) {
-            BackendPreference.GPU -> Backend.GPU()
-            BackendPreference.NPU -> {
-                val dir = nativeLibraryDir?.takeIf { it.isNotBlank() }
-                    ?: throw IllegalStateException(
-                        "LiteRT-LM NPU backend needs the app native library directory",
-                    )
-                Backend.NPU(dir)
-            }
-            else -> Backend.CPU(spec.threads)
-        }
-        // Only GPU vision is allowed; CPU always stays text-only with no CPU vision sub-backend.
-        val visionBackend: Backend? = if (
-            attempt.includeVision && attempt.backend == BackendPreference.GPU
-        ) {
-            Backend.GPU()
-        } else {
-            null
-        }
-        val enableSpeculative = spec.speculativeDecoding &&
-            attempt.backend == BackendPreference.GPU
-        ExperimentalFlags.enableSpeculativeDecoding = enableSpeculative
-        val speculativeConfig = if (enableSpeculative) {
-            SpeculativeDecodingConfig(SpeculativeDecodingMode.ON)
-        } else {
-            null
-        }
-        val budgets = LiteRtFallback.tokenBudgets(attempt, spec.maxNumTokens)
-        val failures = ArrayList<Pair<Int, Throwable>>()
-        for (budget in budgets) {
-            try {
-                val engineConfig = EngineConfig(
-                    spec.modelPath,
-                    backend,
-                    visionBackend,
-                    // Audio is deliberately disabled: the app is text/vision only.
-                    null,
-                    budget,
-                    if (attempt.includeVision) 4 else null,
-                    appCacheDir,
-                    null,
-                    speculativeConfig,
-                )
-                val engine = Engine(engineConfig)
-                engine.initialize()
-                return engine
-            } catch (t: Throwable) {
-                if (t is CancellationException) throw t
-                failures += budget to t
-            }
-        }
-        if (failures.size == 1) throw failures.first().second
-        val last = failures.last().second
-        throw LiteRtTokenBudgetException(
-            failures.map { (budget, error) ->
-                budget to (error.message?.takeIf { it.isNotBlank() } ?: error.javaClass.simpleName)
-            },
-            last,
-        )
-    }
-
     override suspend fun unload() {
         withContext(Dispatchers.IO) {
             val previous = synchronized(lock) {
@@ -210,12 +140,11 @@ class LiteRtLmBackend(
                 loaded = null
                 old
             }
-            val previousConversation = activeConversation
-            activeConversation = null
-            previousConversation?.let { conversation ->
-                runCatching { if (conversation.isAlive) conversation.cancelProcess() }
-                runCatching { if (conversation.isAlive) conversation.close() }
+            activeSession?.let { session ->
+                runCatching { session.cancelProcess() }
+                runCatching { session.close() }
             }
+            activeSession = null
             if (previous != null) {
                 runCatching { previous.close() }
             }
@@ -228,138 +157,113 @@ class LiteRtLmBackend(
     }
 
     override fun cancel() {
-        activeConversation?.let { conversation ->
-            runCatching { if (conversation.isAlive) conversation.cancelProcess() }
-        }
+        activeSession?.let { session -> runCatching { session.cancelProcess() } }
     }
 
     override fun generateStream(request: GenerationRequest): Flow<String> = channelFlow {
         val eng = engineHandle
         check(eng != null) { "No local LiteRT-LM model is loaded" }
         val cfg = loaded
+        val adapted = OpenAiProtocol.adaptMessages(request)
         val enableThinking = request.enableThinking ?: cfg?.thinkingMode ?: false
-        val plan = LiteRtConversationPlanner.plan(
-            request,
-            modelHint = listOfNotNull(
-                request.model,
-                cfg?.modelName,
-                cfg?.modelId,
-                cfg?.modelPath,
-            ).joinToString(" "),
+        val prompt = OpenAiProtocol.adaptThinkingPrompt(
+            prompt = OpenAiProtocol.toSinglePrompt(adapted, cfg?.modelPath.orEmpty()),
+            enableThinking = enableThinking,
+            modelHint = "${cfg?.modelName.orEmpty()} ${cfg?.modelId.orEmpty()} ${cfg?.modelPath.orEmpty()}",
         )
+        val startsInsideThink = enableThinking && OpenAiProtocol.promptEndsInOpenThink(prompt)
+        val inputs = ArrayList<InputData>()
+        for (encoded in request.imagesBase64) {
+            val bytes = runCatching { Base64.decode(encoded, Base64.DEFAULT) }.getOrNull()
+            if (bytes != null && bytes.isNotEmpty()) {
+                inputs += InputData.Image(bytes)
+            }
+        }
+        inputs += InputData.Text(prompt)
+
         val seed = if (request.seed >= 0) request.seed else (System.currentTimeMillis() and 0x7fffffff).toInt()
-        val topP = request.topP.toDouble().let { if (it.isFinite()) it.coerceIn(0.0, 1.0) else 0.95 }
-        val temperature = request.temperature.toDouble().let { if (it.isFinite()) it.coerceAtLeast(0.0) else 0.7 }
         val sampler = SamplerConfig(
-            topK = request.topK.coerceAtLeast(1),
-            topP = topP,
-            temperature = temperature,
-            seed = seed,
+            request.topK.coerceAtLeast(0),
+            request.topP.toDouble().coerceIn(0.01, 1.0),
+            request.temperature.toDouble().coerceAtLeast(0.0),
+            seed,
         )
-        val extraContext = mapOf<String, Any>("enable_thinking" to enableThinking)
-        val maxOutputToken = request.maxTokens.coerceAtLeast(1)
-        val thinkingConfig = ThinkingConfig(enableThinking = enableThinking)
-        val systemInstruction = plan.systemInstruction?.let { text ->
-            Contents.of(Content.Text(text))
-        }
-        val initialMessages = plan.history.map { message ->
-            val contents = Contents.of(Content.Text(message.content))
-            if (message.role == "assistant") Message.model(contents) else Message.user(contents)
-        }
-        val imageBytes = request.imagesBase64.mapNotNull { encoded ->
-            runCatching { Base64.decode(encoded, Base64.DEFAULT) }.getOrNull()
-                ?.takeIf { it.isNotEmpty() }
-        }
-        val userText = plan.userText.ifEmpty { if (imageBytes.isEmpty()) " " else "" }
-        val userContents = if (imageBytes.isEmpty()) {
-            Contents.of(Content.Text(userText))
-        } else {
-            val parts = ArrayList<Content>(imageBytes.size + 1)
-            if (userText.isNotEmpty()) parts += Content.Text(userText)
-            imageBytes.forEach { parts += Content.ImageBytes(it) }
-            Contents.of(parts)
-        }
-        val conversation = try {
+        val session = try {
             withContext(Dispatchers.IO) {
-                eng.createConversation(
-                    ConversationConfig(
-                        systemInstruction = systemInstruction,
-                        initialMessages = initialMessages,
-                        samplerConfig = sampler,
-                        extraContext = extraContext,
-                        maxOutputToken = maxOutputToken,
-                        thinkingConfig = thinkingConfig,
-                    ),
-                )
+                eng.createSession(SessionConfig(sampler))
             }
         } catch (t: Throwable) {
-            if (t is CancellationException) throw t
-            val failure = LiteRtGenerationDiagnostics.failure(t)
-            runCatching { Log.e(TAG, "LiteRT-LM createConversation failed: $t", t) }
-            throw failure
+            throw IllegalStateException(
+                LocalLlmErrors.fromThrowable(t, "LiteRT-LM could not create a session.").message,
+                t,
+            )
         }
-        activeConversation = conversation
-        val accumulator = LiteRtReplyAccumulator(enableThinking)
+        activeSession = session
+        if (startsInsideThink) send("<think>")
+
+        val finished = AtomicBoolean(false)
         val turnStartNs = AtomicLong(System.nanoTime())
-        val decodeMeter = DecodeRateMeter()
-        val estimatedPromptTokens = (plan.promptChars / 4).coerceAtLeast(1)
-        var completed = false
-        try {
-            withContext(Dispatchers.IO) {
-                LiteRtStreamBridge.run(
-                    accumulator = accumulator,
-                    emit = { piece ->
-                        if (piece.isNotEmpty()) {
-                            val now = System.nanoTime()
-                            val count = decodeMeter.tokenCount + 1L
-                            if (count == 1L) {
-                                val prefillSec = (now - turnStartNs.get()) / 1_000_000_000.0
-                                if (prefillSec > 0.01) {
-                                    prefillTokensPerSec = estimatedPromptTokens / prefillSec
-                                }
-                            }
-                            val rate = decodeMeter.onToken(now)
-                            if (rate > 0.0) {
-                                decodeTokensPerSec = rate
-                                tokensPerSec = rate
-                            }
-                            trySendBlocking(piece)
+        val firstTokenNs = AtomicLong(0L)
+        val emitted = AtomicLong(0L)
+        val estimatedPromptTokens = (prompt.length / 4).coerceAtLeast(1)
+        val callback = object : ResponseCallback {
+            override fun onNext(response: String) {
+                if (response.isNotEmpty()) {
+                    val now = System.nanoTime()
+                    val count = emitted.incrementAndGet()
+                    val first = firstTokenNs.get()
+                    if (first == 0L && firstTokenNs.compareAndSet(0L, now)) {
+                        val prefillSec = (now - turnStartNs.get()) / 1_000_000_000.0
+                        if (prefillSec > 0.01) {
+                            prefillTokensPerSec = estimatedPromptTokens / prefillSec
                         }
-                    },
-                    cancel = {
-                        runCatching {
-                            if (conversation.isAlive) conversation.cancelProcess()
+                    } else {
+                        val decodeSec = (now - firstTokenNs.get()) / 1_000_000_000.0
+                        if (decodeSec > 0.05 && count > 1) {
+                            decodeTokensPerSec = (count - 1) / decodeSec
+                            tokensPerSec = decodeTokensPerSec
+                        } else {
+                            val totalSec = (now - turnStartNs.get()) / 1_000_000_000.0
+                            if (totalSec > 0.05) tokensPerSec = count / totalSec
                         }
-                    },
-                    start = { callback ->
-                        @Suppress("DEPRECATION")
-                        conversation.sendMessageAsync(
-                            contents = userContents,
-                            callback = callback,
-                            extraContext = extraContext,
-                            maxOutputToken = maxOutputToken,
-                            thinkingConfig = thinkingConfig,
-                        )
-                    },
-                )
-            }
-            if (accumulator.usedThoughtFallback) {
-                runCatching {
-                    Log.w(TAG, "LiteRT-LM thought-only turn with thinking OFF: surfaced thought text as content")
+                    }
+                    trySendBlocking(response)
                 }
             }
-            completed = true
-        } catch (t: Throwable) {
-            if (t is CancellationException && !currentCoroutineContext().isActive) throw t
-            val failure = LiteRtGenerationDiagnostics.failure(t)
-            runCatching { Log.e(TAG, "LiteRT-LM generation failed: $t", t) }
-            throw failure
-        } finally {
-            if (activeConversation === conversation) activeConversation = null
-            if (!completed) {
-                runCatching { if (conversation.isAlive) conversation.cancelProcess() }
+
+            override fun onDone() {
+                finished.set(true)
+                close()
             }
-            runCatching { if (conversation.isAlive) conversation.close() }
+
+            override fun onError(error: Throwable) {
+                finished.set(true)
+                close(error)
+            }
+        }
+
+        val streamJob = launch(Dispatchers.IO) {
+            try {
+                turnStartNs.set(System.nanoTime())
+                session.generateContentStream(inputs, callback)
+                if (!finished.get()) {
+                    finished.set(true)
+                    close()
+                }
+            } catch (t: Throwable) {
+                if (!finished.get()) {
+                    finished.set(true)
+                    close(t)
+                }
+            }
+        }
+        try {
+            awaitClose { runCatching { session.cancelProcess() } }
+        } finally {
+            runCatching { session.cancelProcess() }
+            withTimeoutOrNull(2_000) { streamJob.join() }
+            runCatching { session.close() }
+            if (activeSession === session) activeSession = null
         }
     }
 
@@ -377,7 +281,10 @@ class LiteRtLmBackend(
             contextMax = LiteRtConfigBuilder.MAX_CONTEXT,
             note = buildString {
                 append("LiteRT-LM .litertlm · live backend: $backendLabel")
-                append(if (vision) " · vision enabled" else " · text-only")
+                append(
+                    if (vision) " · screenshot vision via InputData.Image (+mmproj)"
+                    else " · text-only (enable +mmproj for screenshot vision)",
+                )
                 if (!backendNote.isNullOrBlank()) append(" · $backendNote")
             },
         )
@@ -407,34 +314,12 @@ class LiteRtLmBackend(
             mmprojStatus = LocalRuntimeDiagnostics.mmprojStatus(cfg)?.takeIf { it.isNotBlank() },
         )
     }
-
-    private companion object {
-        const val TAG = "LiteRtLmBackend"
-    }
 }
 
-/** Init failure carrying both primary GPU and CPU fallback errors plus logcat diagnostics. */
-internal class LiteRtInitializationException(
-    message: String,
-    override val diagnostics: String,
-) : IllegalStateException(message), DiagnosticThrowable
-
-/** GPU token-budget retry failure keeping the original >4096 error alongside the 4096 retry. */
-internal class LiteRtTokenBudgetException(
-    val failures: List<Pair<Int, String>>,
-    cause: Throwable,
-) : IllegalStateException(
-    failures.joinToString("; ") { (budget, message) ->
-        "maxNumTokens=$budget: $message"
-    },
-    cause,
-)
-
 /**
- * Ordered backend attempts for LiteRT-LM. Auto prefers GPU, optionally retries full GPU
- * text-only (no vision sub-backend) when vision was requested, then falls back to CPU. CPU and
- * NPU never enable vision/audio sub-backends. Explicit GPU/Hybrid never silently falls back to
- * CPU.
+ * Ordered backend attempts for LiteRT-LM. Auto prefers GPU and retries a fresh CPU config when
+ * GPU initialization fails; explicit CPU always forces every sub-backend to CPU/disabled. If
+ * the CPU vision backend fails, a final text-only (no vision/audio) CPU attempt is made.
  */
 internal data class LiteRtAttempt(
     val backend: BackendPreference,
@@ -443,143 +328,82 @@ internal data class LiteRtAttempt(
     val note: String?,
 )
 
-
 internal object LiteRtFallback {
     const val CPU_LABEL = "LiteRT-LM · CPU"
     const val GPU_LABEL = "LiteRT-LM · GPU"
     const val NPU_LABEL = "LiteRT-LM · NPU"
-    const val TEXT_ONLY_NOTE = "GPU text-only retry (vision unavailable)"
+    const val TEXT_ONLY_NOTE = "CPU (text-only fallback)"
     const val AUTO_FALLBACK_NOTE = "Auto GPU unavailable — CPU fallback"
     const val GPU_NOTE = "LiteRT-LM GPU accelerator active"
     const val NPU_NOTE = "LiteRT-LM NPU / accelerator active"
-    const val RETRY_MAX_NUM_TOKENS = 4096
 
     fun attempts(
         requested: BackendPreference,
         @Suppress("UNUSED_PARAMETER") effective: BackendPreference,
         supportsImages: Boolean,
     ): List<LiteRtAttempt> {
-        val gpuVision = LiteRtAttempt(
-            backend = BackendPreference.GPU,
-            includeVision = supportsImages,
-            label = GPU_LABEL,
-            note = GPU_NOTE,
-        )
-        val gpuTextOnly = LiteRtAttempt(
-            backend = BackendPreference.GPU,
-            includeVision = false,
-            label = GPU_LABEL,
-            note = TEXT_ONLY_NOTE,
-        )
-        val cpu = LiteRtAttempt(
-            backend = BackendPreference.CPU,
-            includeVision = false,
-            label = CPU_LABEL,
-            note = if (requested == BackendPreference.AUTO) AUTO_FALLBACK_NOTE else null,
-        )
-        return when (requested) {
-            BackendPreference.AUTO -> buildList {
-                add(gpuVision)
-                if (supportsImages) add(gpuTextOnly)
-                add(cpu)
-            }
-            BackendPreference.GPU, BackendPreference.HYBRID -> buildList {
-                add(gpuVision)
-                if (supportsImages) add(gpuTextOnly)
-            }
-            BackendPreference.CPU -> listOf(
-                LiteRtAttempt(BackendPreference.CPU, false, CPU_LABEL, null),
+        val cpuAttempts = if (supportsImages) {
+            listOf(
+                LiteRtAttempt(BackendPreference.CPU, includeVision = true, label = CPU_LABEL, note = null),
+                LiteRtAttempt(BackendPreference.CPU, includeVision = false, label = CPU_LABEL, note = TEXT_ONLY_NOTE),
             )
-            BackendPreference.NPU -> listOf(
-                LiteRtAttempt(BackendPreference.NPU, false, NPU_LABEL, NPU_NOTE),
-            )
-        }
-    }
-
-    /** GPU failures above the 4096 default retry exactly once at 4096 tokens. */
-    fun tokenBudgets(attempt: LiteRtAttempt, maxNumTokens: Int): List<Int> {
-        val requested = maxNumTokens.coerceIn(
-            LiteRtConfigBuilder.MIN_CONTEXT,
-            LiteRtConfigBuilder.MAX_CONTEXT,
-        )
-        return if (
-            attempt.backend == BackendPreference.GPU &&
-            requested > RETRY_MAX_NUM_TOKENS
-        ) {
-            listOf(requested, RETRY_MAX_NUM_TOKENS)
         } else {
-            listOf(requested)
+            listOf(LiteRtAttempt(BackendPreference.CPU, includeVision = false, label = CPU_LABEL, note = null))
+        }
+        return when (requested) {
+            BackendPreference.AUTO -> {
+                val gpu = LiteRtAttempt(
+                    BackendPreference.GPU,
+                    includeVision = supportsImages,
+                    label = GPU_LABEL,
+                    note = GPU_NOTE,
+                )
+                val cpuFallbacks = cpuAttempts.map { attempt ->
+                    attempt.copy(
+                        note = if (!attempt.includeVision && supportsImages) {
+                            TEXT_ONLY_NOTE
+                        } else {
+                            AUTO_FALLBACK_NOTE
+                        },
+                    )
+                }
+                listOf(gpu) + cpuFallbacks
+            }
+            BackendPreference.GPU, BackendPreference.HYBRID -> listOf(
+                LiteRtAttempt(
+                    BackendPreference.GPU,
+                    includeVision = supportsImages,
+                    label = GPU_LABEL,
+                    note = GPU_NOTE,
+                ),
+            )
+            BackendPreference.CPU -> cpuAttempts
+            BackendPreference.NPU -> listOf(
+                LiteRtAttempt(
+                    BackendPreference.NPU,
+                    includeVision = supportsImages,
+                    label = NPU_LABEL,
+                    note = NPU_NOTE,
+                ),
+            )
         }
     }
 
-    /** Runs attempts in order until one initializes, preserving every failure on total failure. */
+    /** Runs attempts in order until one initializes, rethrowing the last failure. */
     fun <T> runAttempts(
         attempts: List<LiteRtAttempt>,
         create: (LiteRtAttempt) -> T,
     ): Pair<T, LiteRtAttempt> {
         require(attempts.isNotEmpty()) { "LiteRT-LM has no backend attempt" }
-        val failures = ArrayList<LiteRtAttemptFailure>()
+        var lastError: Throwable? = null
         for (attempt in attempts) {
             try {
                 return create(attempt) to attempt
             } catch (t: Throwable) {
-                if (t is CancellationException) throw t
-                failures += LiteRtAttemptFailure(attempt, t)
+                lastError = t
             }
         }
-        throw LiteRtAttemptsException(failures)
+        throw lastError ?: IllegalStateException("LiteRT-LM could not initialize the model.")
     }
 }
 
-internal data class LiteRtAttemptFailure(
-    val attempt: LiteRtAttempt,
-    val error: Throwable,
-)
-
-internal class LiteRtAttemptsException(
-    val failures: List<LiteRtAttemptFailure>,
-) : IllegalStateException(
-    failures.joinToString("; ") { failure ->
-        "${failure.attempt.label}: ${
-            failure.error.message?.takeIf { it.isNotBlank() }
-                ?: failure.error.javaClass.simpleName
-        }"
-    },
-)
-
-/** Captures the current-process LiteRT/OpenCL/Adreno logcat tail for Error details. */
-internal object LiteRtLogcat {
-    const val HEADER = "Logcat (LiteRT|litert|tflite|OpenCL|Adreno):"
-    private val INTERESTING = Regex("LiteRT|litert|tflite|OpenCL|Adreno", RegexOption.IGNORE_CASE)
-    private const val MAX_LINES = 40
-
-    fun filter(raw: String): String {
-        if (raw.isBlank()) return ""
-        val lines = raw.replace("\r\n", "\n").replace('\r', '\n').split('\n')
-            .map { it.trimEnd() }
-            .filter { it.isNotBlank() }
-        val matching = lines.filter { INTERESTING.containsMatchIn(it) }
-        val selected = if (matching.isNotEmpty()) matching else lines
-        return selected.takeLast(MAX_LINES).joinToString("\n")
-    }
-
-    fun capture(pid: Int = Process.myPid()): String = runCatching {
-        val process = ProcessBuilder(
-            "logcat",
-            "-d",
-            "--pid=$pid",
-            "-t",
-            "40",
-        ).redirectErrorStream(true).start()
-        try {
-            if (!process.waitFor(600, TimeUnit.MILLISECONDS)) {
-                process.destroy()
-                return@runCatching ""
-            }
-            val raw = process.inputStream.bufferedReader().use { it.readText() }
-            filter(raw)
-        } finally {
-            runCatching { process.destroy() }
-        }
-    }.getOrDefault("")
-}

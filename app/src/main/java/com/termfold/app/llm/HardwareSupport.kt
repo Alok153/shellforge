@@ -138,59 +138,6 @@ object NpuRuntime {
     }
 }
 
-/**
- * Device-aware context defaults and slider limits. High-RAM flagships (>= 12 GB) default to
- * 16k context with headroom up to 32k; 8 GB tablets stay at 4k to avoid OOM/LMK kills.
- */
-object ContextPolicy {
-    const val GIB = 1024L * 1024L * 1024L
-    const val HIGH_RAM_THRESHOLD_BYTES = 12L * GIB
-    const val LOW_RAM_THRESHOLD_BYTES = (8.5 * GIB).toLong()
-
-    const val HIGH_RAM_DEFAULT_CONTEXT = 16384
-    const val HIGH_RAM_MAX_CONTEXT = 32768
-    const val MID_RAM_DEFAULT_CONTEXT = 8192
-    const val MID_RAM_MAX_CONTEXT = 16384
-    const val LOW_RAM_DEFAULT_CONTEXT = 4096
-    const val LOW_RAM_MAX_CONTEXT = 4096
-
-    /** Safe LiteRT-LM maxNumTokens default; 32k stays manual opt-in for vision+GPU stability. */
-    const val LITERT_HIGH_RAM_DEFAULT_MAX_TOKENS = 16384
-    const val LITERT_MANUAL_MAX_TOKENS = 32768
-
-    fun isHighRam(totalRamBytes: Long): Boolean = totalRamBytes >= HIGH_RAM_THRESHOLD_BYTES
-
-    fun isLowRam(totalRamBytes: Long): Boolean =
-        totalRamBytes > 0L && totalRamBytes <= LOW_RAM_THRESHOLD_BYTES
-
-    fun defaultContextForRam(totalRamBytes: Long): Int = when {
-        totalRamBytes <= 0L -> LOW_RAM_DEFAULT_CONTEXT
-        isHighRam(totalRamBytes) -> HIGH_RAM_DEFAULT_CONTEXT
-        isLowRam(totalRamBytes) -> LOW_RAM_DEFAULT_CONTEXT
-        else -> MID_RAM_DEFAULT_CONTEXT
-    }
-
-    fun maxContextForRam(totalRamBytes: Long): Int = when {
-        isHighRam(totalRamBytes) -> HIGH_RAM_MAX_CONTEXT
-        isLowRam(totalRamBytes) -> LOW_RAM_MAX_CONTEXT
-        else -> MID_RAM_MAX_CONTEXT
-    }
-
-    /**
-     * Default LiteRT-LM maxNumTokens: 16k on >=12 GB flagships (never 8k or 32k by default),
-     * 8k on mid-range and 4k on low-RAM devices. 32k remains an explicit manual choice.
-     */
-    fun defaultLiteRtMaxNumTokens(totalRamBytes: Long): Int = when {
-        totalRamBytes <= 0L -> 4096
-        isHighRam(totalRamBytes) -> LITERT_HIGH_RAM_DEFAULT_MAX_TOKENS
-        isLowRam(totalRamBytes) -> LOW_RAM_DEFAULT_CONTEXT
-        else -> MID_RAM_DEFAULT_CONTEXT
-    }
-
-    fun clampLiteRtMaxTokens(value: Int): Int =
-        value.coerceIn(512, LITERT_MANUAL_MAX_TOKENS)
-}
-
 /** Detects sparse/large Mixture-of-Experts models and decides streaming eligibility. */
 object MoeDetector {
     const val MIN_STREAMING_TOTAL_RAM_BYTES = 12L * 1024 * 1024 * 1024

@@ -247,54 +247,52 @@ private fun MarkdownTable(
     }
 }
 
-private val CODE_KEYWORDS = setOf(
-    "abstract", "actual", "annotation", "as", "async", "await", "break", "by", "catch", "class",
-    "companion", "const", "constructor", "continue", "data", "def", "do", "else", "enum", "except",
-    "export", "extends", "external", "false", "final", "finally", "for", "from", "fun", "function",
-    "if", "implements", "import", "in", "inline", "interface", "internal", "is", "lambda", "let",
-    "match", "mut", "new", "nil", "none", "not", "null", "object", "open", "operator", "or", "out",
-    "override", "package", "pass", "private", "protected", "pub", "public", "raise", "return",
-    "sealed", "self", "static", "struct", "super", "suspend", "switch", "this", "throw", "trait",
-    "true", "try", "type", "typeof", "val", "var", "void", "when", "where", "while", "yield",
-    "echo", "fi", "then", "done", "esac", "local", "export", "readonly", "elif", "case",
-)
-
-private val CODE_TOKEN = Regex(
-    """//[^\n]*|/\*[\s\S]*?\*/|#[^\n]*|\"(?:\\.|[^\"\\])*\"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`|\b\d+(?:\.\d+)?\b|\b[A-Za-z_][A-Za-z0-9_]*\b""",
-)
-
-/** Lightweight syntax styling for fenced code blocks; keeps text plain for copy/accessibility. */
-internal fun highlightCode(language: String, code: String): AnnotatedString {
-    val lang = language.trim().lowercase()
-    val hashComments = lang in setOf("py", "python", "sh", "bash", "shell", "zsh", "yml", "yaml", "toml", "rb", "ruby", "r", "dockerfile", "conf")
-    return buildAnnotatedString {
-        append(code)
-        var cursor = 0
-        CODE_TOKEN.findAll(code).forEach { match ->
-            val token = match.value
-            val start = match.range.first
-            val end = match.range.last + 1
-            val style: SpanStyle? = when {
-                token.startsWith("//") || token.startsWith("/*") -> SpanStyle(color = Palette.TextFaint, fontStyle = FontStyle.Italic)
-                token.startsWith("#") && hashComments -> SpanStyle(color = Palette.TextFaint, fontStyle = FontStyle.Italic)
-                token.startsWith("\"") || token.startsWith("'") || token.startsWith("`") -> SpanStyle(color = Palette.Green)
-                token.toDoubleOrNull() != null -> SpanStyle(color = Palette.Yellow)
-                token in CODE_KEYWORDS -> SpanStyle(color = Palette.Purple, fontWeight = FontWeight.Medium)
-                token.firstOrNull()?.isUpperCase() == true && token.drop(1).any { it.isLowerCase() } -> SpanStyle(color = Palette.Blue)
-                else -> null
-            }
-            if (style != null && start >= cursor) {
-                addStyle(style, start, end)
-                cursor = end
-            }
-        }
-    }
-}
-
-/** A fenced code block: monospace, horizontally scrollable, syntax-styled, with an action bar. */
+/** A fenced code block: monospace, horizontally scrollable, with a copy action. */
 @Composable
 fun CodeBlock(language: String, code: String, modifier: Modifier = Modifier) {
-    CodeBlockWithActions(language = language, code = code, modifier = modifier)
+    val clipboard = LocalClipboard.current
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .background(Palette.Card)
+            .border(1.dp, Palette.BorderSoft, RoundedCornerShape(10.dp)),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 12.dp, end = 4.dp, top = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = language.ifBlank { "code" },
+                style = MaterialTheme.typography.labelSmall.copy(fontFamily = Mono),
+                color = Palette.TextFaint,
+                modifier = Modifier.weight(1f),
+            )
+            BareIconButton(
+                icon = TermFoldIcons.Copy,
+                contentDescription = "Copy code",
+                onClick = {
+                    scope.launch {
+                        clipboard.setClipEntry(android.content.ClipData.newPlainText("code", code).toClipEntry())
+                    }
+                },
+                size = 32,
+                tint = Palette.TextFaint,
+            )
+        }
+        Text(
+            text = code,
+            style = MaterialTheme.typography.bodySmall.copy(fontFamily = Mono, fontSize = 12.5.sp, lineHeight = 18.sp),
+            color = Palette.TermOut,
+            softWrap = false,
+            modifier = Modifier
+                .horizontalScroll(rememberScrollState())
+                .padding(start = 12.dp, end = 12.dp, bottom = 12.dp),
+        )
+    }
 }
 
 internal sealed interface MdBlock {

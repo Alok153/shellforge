@@ -206,7 +206,7 @@ class LocalHttpServer(
 
     private fun serve(socket: Socket) {
         try {
-            socket.soTimeout = 180_000
+            socket.soTimeout = 30_000
             socket.tcpNoDelay = true
             val input = BufferedInputStream(socket.getInputStream())
             val output = socket.getOutputStream()

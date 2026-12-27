@@ -94,8 +94,6 @@ data class LocalModelEntry(
         cacheReuse: Int = 256,
         cacheRamMib: Int = 1024,
         thinkingMode: Boolean = false,
-        speculativeDecoding: Boolean = false,
-        maxNumTokens: Int? = null,
     ): LoadConfig = LoadConfig(
         modelPath = path,
         modelId = id,
@@ -116,8 +114,7 @@ data class LocalModelEntry(
             engine == EngineKind.LITERT_LM -> mmprojPath?.takeIf { it.isNotBlank() } ?: "builtin"
             else -> mmprojPath
         },
-        maxNumTokens = maxNumTokens,
-        speculativeDecoding = speculativeDecoding,
+        maxNumTokens = null,
         moeStreaming = moeStreaming,
         isMoe = isMoe,
         moeCacheMib = moeCacheMib,
@@ -284,7 +281,7 @@ class LocalModelStore(private val context: Context) {
                     path = directFile.absolutePath,
                     sizeBytes = size,
                     source = "imported",
-                    mmprojPath = null,
+                    mmprojPath = if (engine == EngineKind.LITERT_LM) "builtin" else null,
                     supportsVision = engine == EngineKind.LITERT_LM,
                     defaultBackend = if (engine == EngineKind.LITERT_LM) BackendPreference.AUTO else BackendPreference.CPU,
                     defaultContext = 4096,
@@ -308,7 +305,7 @@ class LocalModelStore(private val context: Context) {
                     path = uri.toString(),
                     sizeBytes = size,
                     source = "imported",
-                    mmprojPath = null,
+                    mmprojPath = if (engine == EngineKind.LITERT_LM) "builtin" else null,
                     supportsVision = engine == EngineKind.LITERT_LM,
                     defaultBackend = if (engine == EngineKind.LITERT_LM) BackendPreference.AUTO else BackendPreference.CPU,
                     defaultContext = 4096,
@@ -762,10 +759,6 @@ class LocalModelStore(private val context: Context) {
 
         fun runtimeSettingsFile(context: Context): File =
             File(localDir(context), "runtime_settings.json")
-
-        /** App-private LiteRT-LM writable cache directory (never external/shared storage). */
-        fun liteRtCacheDir(context: Context): String =
-            File(context.cacheDir, "litertlm_cache").apply { mkdirs() }.absolutePath
 
         fun statusFile(context: Context): File = File(localDir(context), "status.json")
         fun serverConfigFile(context: Context): File = File(localDir(context), "server.json")

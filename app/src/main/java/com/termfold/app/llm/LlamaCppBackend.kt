@@ -86,18 +86,6 @@ class LlamaCppBackend(
     @Volatile
     private var openClCache: String = ""
 
-    @Volatile
-    private var cachedPromptTokens: Int = 0
-
-    @Volatile
-    private var prefilledTokens: Int = 0
-
-    @Volatile
-    private var previousPrompt: String? = null
-
-    @Volatile
-    private var previousPromptTokens: Int = 0
-
     override suspend fun load(config: LoadConfig) {
         withContext(Dispatchers.IO) {
             unload()
@@ -156,10 +144,6 @@ class LlamaCppBackend(
                 systemInfo = info
                 mmprojStatus = mmproj
                 openClCache = cache
-                cachedPromptTokens = 0
-                prefilledTokens = 0
-                previousPrompt = null
-                previousPromptTokens = 0
             }
         }
     }
@@ -186,12 +170,6 @@ class LlamaCppBackend(
             systemInfo = ""
             mmprojStatus = ""
             openClCache = ""
-            cachedPromptTokens = 0
-            prefilledTokens = 0
-            synchronized(lock) {
-                previousPrompt = null
-                previousPromptTokens = 0
-            }
         }
     }
 
@@ -208,13 +186,7 @@ class LlamaCppBackend(
                 "llama.cpp Local Models accepts text/code only; use LiteRT-LM for screenshot vision",
             )
         }
-        val modelHint = listOfNotNull(
-            request.model,
-            loaded?.modelName,
-            loaded?.modelId,
-            loaded?.modelPath,
-        ).joinToString(" ")
-        val adapted = OpenAiProtocol.adaptMessages(request, modelHint)
+        val adapted = OpenAiProtocol.adaptMessages(request)
         val roles = adapted.map { it.role }.toTypedArray()
         val contents = adapted.map { it.content }.toTypedArray()
         val templated = LlamaBridge.nativeApplyChatTemplate(h, "", roles, contents, true)
@@ -222,7 +194,11 @@ class LlamaCppBackend(
         val prompt = OpenAiProtocol.adaptThinkingPrompt(
             prompt = templated,
             enableThinking = enableThinking,
-            modelHint = modelHint,
+            modelHint = listOfNotNull(
+                loaded?.modelName,
+                loaded?.modelId,
+                loaded?.modelPath,
+            ).joinToString(" "),
         )
         if (prompt.isBlank()) throw IllegalStateException("llama.cpp produced an empty prompt")
         val startsInsideThink = enableThinking && OpenAiProtocol.promptEndsInOpenThink(prompt)
@@ -242,47 +218,30 @@ class LlamaCppBackend(
                 LlamaBridge.nativeLastError(h).ifBlank { "llama.cpp failed to start generation" },
             )
         }
-        val nativePromptTokens = runCatching { LlamaBridge.nativePromptTokens(h) }.getOrDefault(0)
-        val promptTokens = nativePromptTokens.takeIf { it > 0 } ?: PromptKvCache.estimateTokens(prompt)
-        val plan = PromptKvCache.plan(
-            previousPrompt = previousPrompt,
-            currentPrompt = prompt,
-            previousPromptTokens = previousPromptTokens,
-            currentPromptTokens = promptTokens,
-        )
-        synchronized(lock) {
-            cachedPromptTokens = plan.cachedTokens
-            prefilledTokens = plan.prefilledTokens
-            previousPrompt = prompt
-            previousPromptTokens = plan.promptTokens
-        }
-        updatePrefillRate(h, plan.cachedTokens)
+        updatePrefillRate(h)
         // Qwen3.5's ON template ends with an open think tag, so the model's first tokens are
         // already reasoning. Re-emit the opener so the protocol splitter can route them cleanly.
         if (startsInsideThink) emit("<think>")
-        val decodeMeter = DecodeRateMeter()
+        var emittedTokens = 0L
         var cancelled = false
         try {
             while (true) {
                 val bytes = LlamaBridge.nativeNext(h) ?: break
                 if (bytes.isEmpty()) continue
                 val text = String(bytes, Charsets.UTF_8)
-                val now = System.nanoTime()
-                decodeMeter.onToken(now)
+                emittedTokens++
                 val elapsedSec = LlamaBridge.nativeDecodeSeconds(h)
                 val decoded = LlamaBridge.nativeGeneratedTokens(h)
-                val rate = when {
-                    elapsedSec > 0.0 && decoded > 0 -> decoded / elapsedSec
-                    decodeMeter.decodeTokensPerSec > 0.0 -> decodeMeter.decodeTokensPerSec
-                    else -> 0.0
-                }
+                val rate = if (elapsedSec > 0.0 && decoded > 0) decoded / elapsedSec else 0.0
                 if (rate > 0.0) {
                     decodeTokensPerSec = rate
                     tokensPerSec = rate
+                } else if (emittedTokens > 0) {
+                    tokensPerSec = emittedTokens.toDouble()
                 }
                 emit(text)
             }
-            updatePrefillRate(h, cachedPromptTokens = currentCachedPromptTokens())
+            updatePrefillRate(h)
             val elapsedSec = LlamaBridge.nativeDecodeSeconds(h)
             val decoded = LlamaBridge.nativeGeneratedTokens(h)
             if (elapsedSec > 0.0 && decoded > 0) {
@@ -302,14 +261,11 @@ class LlamaCppBackend(
         }
     }.flowOn(Dispatchers.IO)
 
-    private fun currentCachedPromptTokens(): Int = synchronized(lock) { cachedPromptTokens }
-
-    private fun updatePrefillRate(h: Long, cachedPromptTokens: Int = 0) {
-        val totalTokens = runCatching { LlamaBridge.nativePromptTokens(h) }.getOrDefault(0)
-        val prefilled = (totalTokens - cachedPromptTokens).coerceAtLeast(1)
+    private fun updatePrefillRate(h: Long) {
+        val tokens = runCatching { LlamaBridge.nativePromptTokens(h) }.getOrDefault(0)
         val seconds = runCatching { LlamaBridge.nativePrefillSeconds(h) }.getOrDefault(0.0)
-        if (seconds > 0.0) {
-            prefillTokensPerSec = prefilled / seconds
+        if (tokens > 0 && seconds > 0.0) {
+            prefillTokensPerSec = tokens / seconds
         }
     }
 
@@ -344,7 +300,7 @@ class LlamaCppBackend(
             runCatching { LlamaBridge.nativeContextSize(it) }.getOrDefault(cfg?.contextSize ?: 0)
         } ?: 0
         val modelBytes = cfg?.modelBytes ?: 0L
-        val effectiveKv = if (resolvedGpuLayers != 0) "f16" else "q8_0"
+        val effectiveKv = if (resolvedGpuLayers != 0) "f16" else (cfg?.kvCacheType ?: "q8_0")
         val kvPerToken = LlamaConfigBuilder.kvBytesPerToken(effectiveKv)
         val kvBytes = kvPerToken * ctx
         return EngineMemoryStats(
@@ -371,8 +327,6 @@ class LlamaCppBackend(
                 .takeIf { it.isNotBlank() },
             openClCache = (OpenClProgramCache.diagnosticLine() ?: openClCache)
                 .takeIf { it.isNotBlank() },
-            cachedPromptTokens = synchronized(lock) { cachedPromptTokens },
-            prefilledTokens = synchronized(lock) { prefilledTokens },
         )
     }
 

@@ -59,11 +59,8 @@ class LocalEngineManager(private val context: Context) {
             unloadInternal()
             val created: LocalEngineBackend = when (config.engine) {
                 EngineKind.LLAMA_CPP -> LlamaCppBackend(context.applicationInfo.nativeLibraryDir)
-                EngineKind.LITERT_LM -> LiteRtLmBackend(
-                    nativeLibraryDir = context.applicationInfo.nativeLibraryDir,
-                    cacheDir = LocalModelStore.liteRtCacheDir(context),
-                )
-                EngineKind.MNN -> MnnLlmBackend(context.cacheDir)
+                EngineKind.LITERT_LM -> LiteRtLmBackend(context.applicationInfo.nativeLibraryDir)
+                EngineKind.MNN -> MnnLlmBackend()
             }
             created.load(config)
             synchronized(stateLock) {

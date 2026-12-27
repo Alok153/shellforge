@@ -1,7 +1,6 @@
 package com.termfold.app.llm
 
 import android.content.Context
-import com.termfold.app.core.DefaultSession
 import com.termfold.app.core.EnvVault
 import com.termfold.app.core.SessionKind
 import com.termfold.app.shell.ShellPaths
@@ -17,7 +16,7 @@ data class LocalPreset(
     val kind: SessionKind = SessionKind.SHELL,
 )
 
-/** One model advertised in the generated OpenCode / Pi configs. */
+/** One model advertised in the generated OpenCode / Pi / Free-Pi configs. */
 data class WiredLocalModel(
     val id: String,
     val name: String,
@@ -29,16 +28,18 @@ data class WiredLocalModel(
  * Writes the guest-side configs for the "Use Local Model" 1-tap preset.
  *
  * Everything lives under `/root/.shellforge/local/` in the Debian guest so the user's own
- * OpenCode/Pi setup is never overwritten while the toggle is off. Free-Pi is intentionally not
- * wired here: its CLI does not accept a local provider id from `--model`, so leaving it out keeps
- * the toggle honest. Environment values are saved through [EnvVault] (with a backup restored on
- * disable) so shells, Pi, OpenCode and the Repair Agent all see `SHELLFORGE_LOCAL_LLM_URL`.
+ * OpenCode/Pi setup is never overwritten while the toggle is off. Free-Pi's config directory is
+ * fixed by that CLI (`~/.free-pi/agent`), so only the `shellforge-local` provider key is merged
+ * into its `models.json` and removed again when the toggle is turned off. Environment values are
+ * saved through [EnvVault] (with a backup restored on disable) so shells, Pi, OpenCode and the
+ * Repair Agent all see `SHELLFORGE_LOCAL_LLM_URL`.
  */
 object LocalWiring {
 
     const val CONFIG_DIR = "/root/.shellforge/local"
     const val OPENCODE_CONFIG = "$CONFIG_DIR/opencode.json"
     const val PI_DIR = "$CONFIG_DIR/pi"
+    const val FREE_PI_DIR = "/root/.free-pi/agent"
     const val PROVIDER_ID = "shellforge-local"
 
     const val ENV_URL = "SHELLFORGE_LOCAL_LLM_URL"
@@ -46,7 +47,6 @@ object LocalWiring {
     const val ENV_MODEL = "SHELLFORGE_LOCAL_LLM_MODEL"
     const val ENV_OPENCODE_CONFIG = "OPENCODE_CONFIG"
     const val ENV_PI_DIR = "PI_CODING_AGENT_DIR"
-    const val OPENCODE_HTTP_TIMEOUT_MS = 300_000
 
     private val managedEnvKeys = listOf(
         ENV_URL,
@@ -61,13 +61,18 @@ object LocalWiring {
         return listOf(
             LocalPreset(
                 name = "OpenCode · Local",
-                command = "$ENV_OPENCODE_CONFIG=$OPENCODE_CONFIG opencode",
+                command = "$ENV_OPENCODE_CONFIG=$OPENCODE_CONFIG opencode --model $PROVIDER_ID/$id",
                 installCommand = "npm install -g opencode-ai",
             ),
             LocalPreset(
                 name = "Pi · Local",
                 command = "$ENV_PI_DIR=$PI_DIR pi --model $PROVIDER_ID/$id",
                 installCommand = "npm install -g --ignore-scripts @earendil-works/pi-coding-agent",
+            ),
+            LocalPreset(
+                name = "Free-Pi · Local",
+                command = "free-pi-cli --model $PROVIDER_ID/$id",
+                installCommand = "npm install -g free-pi-cli@latest",
             ),
         )
     }
@@ -76,21 +81,6 @@ object LocalWiring {
     fun selectedModelId(status: EngineStatus, models: List<LocalModelEntry>): String {
         status.modelId?.takeIf { it.isNotBlank() }?.let { return it }
         return models.firstOrNull()?.id.orEmpty()
-    }
-
-    /** Rewrites OpenCode/Pi launcher commands in default sessions for a newly loaded model. */
-    fun syncLauncherCommands(defaults: List<DefaultSession>, modelId: String): List<DefaultSession> {
-        val presets = presets(modelId).associateBy { it.name }
-        return defaults.mapNotNull { session ->
-            val command = session.command.trim()
-            if (session.name.equals("Free-Pi · Local", ignoreCase = true) &&
-                (command.contains(PROVIDER_ID, ignoreCase = true) || command.contains("free-pi", ignoreCase = true))
-            ) {
-                return@mapNotNull null
-            }
-            val preset = presets[session.name] ?: return@mapNotNull session
-            if (session.command == preset.command) session else session.copy(command = preset.command)
-        }
     }
 
     fun wiredModels(models: List<LocalModelEntry>, status: EngineStatus): List<WiredLocalModel> {
@@ -142,6 +132,7 @@ object LocalWiring {
             File(rootfs, "$PI_DIR/models.json".trimStart('/')),
         )
         localFiles.forEach { runCatching { if (it.isFile) it.delete() } }
+        removeFreePiProvider(rootfs)
         restoreEnv(context, rootfs)
         LocalModelStore.setWiringEnabled(context, false)
     }
@@ -182,7 +173,6 @@ object LocalWiring {
     ): String {
         val modelMap = JSONObject()
         models.forEach { model ->
-            val context = model.contextSize.coerceIn(512, 131_072)
             modelMap.put(
                 model.id,
                 JSONObject()
@@ -190,9 +180,8 @@ object LocalWiring {
                     .put(
                         "limit",
                         JSONObject()
-                            .put("context", context)
-                            // Full-file HTML/code write calls need generous output budget.
-                            .put("output", outputLimitForContext(context)),
+                            .put("context", model.contextSize.coerceIn(512, 131_072))
+                            .put("output", 4096),
                     ),
             )
         }
@@ -203,15 +192,7 @@ object LocalWiring {
                 "options",
                 JSONObject()
                     .put("baseURL", server.baseUrl)
-                    .put("apiKey", "{env:$ENV_TOKEN}")
-                    .put("timeout", OPENCODE_HTTP_TIMEOUT_MS),
-            )
-            .put(
-                "settings",
-                JSONObject()
-                    .put("timeout", OPENCODE_HTTP_TIMEOUT_MS)
-                    .put("headerTimeout", OPENCODE_HTTP_TIMEOUT_MS)
-                    .put("chunkTimeout", OPENCODE_HTTP_TIMEOUT_MS),
+                    .put("apiKey", "{env:$ENV_TOKEN}"),
             )
             .put("models", modelMap)
         val root = JSONObject()
@@ -220,24 +201,8 @@ object LocalWiring {
         if (selectedModelId.isNotBlank() && modelMap.has(selectedModelId)) {
             root.put("model", "$PROVIDER_ID/$selectedModelId")
         }
-        val selectedContext = models.firstOrNull { it.id == selectedModelId }?.contextSize
-            ?: models.firstOrNull()?.contextSize
-        if (selectedContext != null && selectedContext <= 8192) {
-            // Small local contexts fail OpenCode turn-1 compaction with "Nothing to compact yet".
-            root.put("compaction", JSONObject().put("auto", false))
-        }
         return root.toString(2) + "\n"
     }
-
-    /** Larger output budgets for 16k+ coding contexts so full-file writes are not truncated. */
-    fun outputLimitForContext(contextSize: Int): Int = when {
-        contextSize >= 16384 -> 8192
-        contextSize >= 8192 -> 4096
-        else -> 4096
-    }
-
-    /** Disable OpenCode auto-compaction for contexts too small to compact safely. */
-    fun compactionAutoAllowed(contextSize: Int): Boolean = contextSize > 8192
 
     fun piModelsJson(
         models: List<WiredLocalModel>,
@@ -291,6 +256,15 @@ object LocalWiring {
             File(rootfs, "$PI_DIR/models.json".trimStart('/')),
             piModelsJson(wired, server),
         )
+        val freePiFile = File(rootfs, "$FREE_PI_DIR/models.json".trimStart('/'))
+        val existing = if (freePiFile.isFile) {
+            runCatching { JSONObject(freePiFile.readText()) }.getOrNull()
+        } else {
+            null
+        }
+        if (wired.isNotEmpty() || existing != null) {
+            writeIfChanged(freePiFile, piModelsJson(wired, server, existing))
+        }
     }
 
     private fun writeEnv(
@@ -314,6 +288,20 @@ object LocalWiring {
         if (!changed) return
         EnvVault.save(rootfs, desired)
         EnvVault.ensureHook(rootfs)
+    }
+
+    private fun removeFreePiProvider(rootfs: File) {
+        val file = File(rootfs, "$FREE_PI_DIR/models.json".trimStart('/'))
+        if (!file.isFile) return
+        val parsed = runCatching { JSONObject(file.readText()) }.getOrNull() ?: return
+        val providers = parsed.optJSONObject("providers") ?: return
+        providers.remove(PROVIDER_ID)
+        if (providers.length() == 0) {
+            runCatching { file.delete() }
+        } else {
+            parsed.put("providers", providers)
+            runCatching { file.writeText(parsed.toString(2) + "\n") }
+        }
     }
 
     private fun backupEnvOnce(context: Context, rootfs: File) {

@@ -279,38 +279,18 @@ object HuggingFaceCatalog {
     // ---- Entry builders --------------------------------------------------------------
 
     private fun buildLitertEntry(detail: HfRepoDetail): LocalModelCatalogEntry? {
-        val repoName = detail.id.substringAfter('/')
-        val repoBaseStem = repoName
-            .removeSuffix("-litert-lm")
-            .removeSuffix("-LiteRT-LM")
-            .lowercase(Locale.US)
         val files = detail.files
             .filter { file ->
                 val lower = file.path.lowercase(Locale.US)
                 lower.endsWith(".litertlm") &&
-                    !lower.endsWith("-web.litertlm") &&
                     !lower.endsWith(".task") &&
                     file.sizeBytes > 0L &&
                     safeRelativePath(file.path)
             }
-            .sortedWith(
-                compareBy(
-                    { file ->
-                        val stem = file.path.substringAfterLast('/')
-                            .removeSuffix(".litertlm")
-                            .removeSuffix(".LITERTLM")
-                            .lowercase(Locale.US)
-                        when {
-                            stem == repoBaseStem -> 0
-                            "gpu" in stem -> 1
-                            else -> 2
-                        }
-                    },
-                    { it.path.lowercase(Locale.US) },
-                ),
-            )
+            .sortedBy { it.path.lowercase(Locale.US) }
         if (files.isEmpty()) return null
 
+        val repoName = detail.id.substringAfter('/')
         val supportsVision = detectVision(detail.id, detail.tags, detail.pipelineTag)
         val variants = files.mapIndexed { index, file ->
             val stem = file.path.substringAfterLast('/').removeSuffix(".litertlm").removeSuffix(".LITERTLM")
@@ -338,7 +318,7 @@ object HuggingFaceCatalog {
             variants = variants,
             supportsVision = supportsVision,
             defaultContext = if (mentionsGemma4(repoName)) 16384 else 8192,
-            maxContext = 32768,
+            maxContext = if (mentionsGemma4(repoName)) 16384 else 32768,
             defaultBackend = if (supportsVision) BackendPreference.AUTO else BackendPreference.CPU,
             license = detail.license.ifBlank { "See model card" },
             sourceUrl = "https://huggingface.co/${detail.id}",
@@ -596,7 +576,8 @@ object HuggingFaceCatalog {
     private fun litertVariantLabel(stem: String, index: Int, total: Int): String {
         val lower = stem.lowercase(Locale.US)
         val qualifiers = linkedSetOf<String>()
-        if ("gpu" in lower) qualifiers += "GPU (MTP)"
+        if ("web" in lower) qualifiers += "Web / CPU"
+        if ("gpu" in lower) qualifiers += "GPU"
         if ("npu" in lower || "mediatek" in lower || "mt699" in lower || "qualcomm" in lower || "intel" in lower || "sm8" in lower) {
             qualifiers += "NPU"
         }
@@ -609,9 +590,9 @@ object HuggingFaceCatalog {
         val label = when {
             qualifiers.isNotEmpty() -> qualifiers.joinToString(" · ")
             total == 1 -> "LiteRT-LM package"
-            else -> "LiteRT-LM (base)"
+            else -> stem.take(28)
         }
-        return label
+        return if (total > 1) "$label #${index + 1}" else label
     }
 
     private fun shortHash(value: String): String {

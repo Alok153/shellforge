@@ -104,11 +104,6 @@ object PreflightGuard {
     const val DEFAULT_KV_BYTES_PER_TOKEN = 69_632L
     const val DEFAULT_RUNTIME_OVERHEAD_BYTES = 64L * 1024 * 1024
     const val DEFAULT_STORAGE_HEADROOM_BYTES = 128L * 1024 * 1024
-    const val QUICK_CONTEXT_4K = 4096
-
-    /** 1-tap "Reduce context to 4k" target for any setting above the safe 4k tier. */
-    fun reduceTo4kContext(currentContext: Int): Int? =
-        QUICK_CONTEXT_4K.takeIf { currentContext > QUICK_CONTEXT_4K }
 
     fun defaultKvBytesPerToken(engine: EngineKind): Long = when (engine) {
         EngineKind.LLAMA_CPP -> DEFAULT_KV_BYTES_PER_TOKEN

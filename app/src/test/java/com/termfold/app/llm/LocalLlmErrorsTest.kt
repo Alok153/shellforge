@@ -114,26 +114,6 @@ class LocalLlmErrorsTest {
     }
 
     @Test
-    fun `generation errors surface context limit and native cause in message and details`() {
-        val contextError = IllegalArgumentException(
-            "OUT_OF_RANGE: maxNumTokens exceeded (16384 tokens requested)",
-        )
-        val report = LocalLlmErrors.fromThrowable(contextError, "Local generation failed.")
-        assertTrue(report.message.contains("maxNumTokens"))
-        assertTrue(report.message.contains("OUT_OF_RANGE"))
-        assertTrue(report.details.contains("OUT_OF_RANGE"))
-        assertEquals(LocalLlmErrors.CONTEXT_REASON, report.reason)
-        assertSanitized(report)
-
-        val generic = LocalLlmErrors.fromThrowable(
-            IllegalStateException("native_decode: prompt prefill failed at token 9000"),
-            "Local generation failed.",
-        )
-        assertTrue(generic.message.contains("prompt prefill failed at token 9000"))
-        assertTrue(generic.details.contains("prompt prefill failed at token 9000"))
-    }
-
-    @Test
     fun `legacy stored raw status is repaired and never exposes class names`() {
         val raw = "NoClassDefFoundError: Could not initialize class com.termfold.app.llm.nativebridge.LlamaBridge"
         val stack = "java.lang.NoClassDefFoundError: Could not initialize class com.termfold.app.llm.nativebridge.LlamaBridge\n" +

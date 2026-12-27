@@ -101,7 +101,6 @@ fun TerminalScreen(
     modifier: Modifier = Modifier,
     filesOpen: Boolean = false,
     onToggleFiles: () -> Unit = {},
-    onOpenLocalModels: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val exited by TerminalHost.exited.collectAsStateWithLifecycle()
@@ -494,7 +493,6 @@ fun TerminalScreen(
         }
 
         if (!PhysicalKeyboard.inUse) KeyRow(
-            onOpenLocalModels = onOpenLocalModels,
             controlDown = controlDown,
             altDown = altDown,
             shiftDown = shiftDown,
@@ -619,7 +617,6 @@ private data class ExtraKey(
  */
 @Composable
 private fun KeyRow(
-    onOpenLocalModels: () -> Unit,
     controlDown: Boolean,
     altDown: Boolean,
     shiftDown: Boolean,
@@ -708,7 +705,7 @@ private fun KeyRow(
                         }
                     }
                 }
-                ArrowCluster(keyHeight, arrowWidth, gap, wide, onKey, onOpenLocalModels)
+                ArrowCluster(keyHeight, arrowWidth, gap, wide, onKey)
             }
         } else if (compactPortrait) {
             // The arrow block is pinned so ↑ sits directly above ↓ and Enter directly above →.
@@ -768,7 +765,6 @@ private fun KeyRow(
                     wide = wide,
                     enter = enter,
                     onKey = onKey,
-                    onOpenLocalModels = onOpenLocalModels,
                 )
             }
         } else {
@@ -802,7 +798,7 @@ private fun KeyRow(
                         }
                     }
                 }
-                ArrowCluster(keyHeight, arrowWidth, gap, wide, onKey, onOpenLocalModels)
+                ArrowCluster(keyHeight, arrowWidth, gap, wide, onKey)
             }
         }
     }
@@ -889,29 +885,19 @@ private fun ArrowCluster(
     gap: androidx.compose.ui.unit.Dp,
     wide: Boolean,
     onKey: (SpecialKey) -> Unit,
-    onOpenLocalModels: () -> Unit,
 ) {
     Column(
         verticalArrangement = Arrangement.spacedBy(gap),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
-            LocalModelStatusKey(
-                height = keyHeight,
-                wide = wide,
-                onOpenLocalModels = onOpenLocalModels,
-                modifier = Modifier.width(keyWidth),
-            )
-            KeyButton(
-                label = "↑",
-                onClick = { onKey(SpecialKey.UP) },
-                height = keyHeight,
-                wide = wide,
-                modifier = Modifier.width(keyWidth),
-                repeats = true,
-            )
-            Spacer(Modifier.width(keyWidth))
-        }
+        KeyButton(
+            label = "↑",
+            onClick = { onKey(SpecialKey.UP) },
+            height = keyHeight,
+            wide = wide,
+            modifier = Modifier.width(keyWidth),
+            repeats = true,
+        )
         Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
             KeyButton(
                 label = "←",
@@ -957,16 +943,10 @@ private fun PortraitArrowBlock(
     wide: Boolean,
     enter: ExtraKey,
     onKey: (SpecialKey) -> Unit,
-    onOpenLocalModels: () -> Unit,
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(gap)) {
         Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
-            LocalModelStatusKey(
-                height = topHeight,
-                wide = wide,
-                onOpenLocalModels = onOpenLocalModels,
-                modifier = Modifier.width(keyWidth),
-            )
+            Spacer(Modifier.width(keyWidth).height(topHeight))
             KeyButton(
                 label = "↑",
                 onClick = { onKey(SpecialKey.UP) },

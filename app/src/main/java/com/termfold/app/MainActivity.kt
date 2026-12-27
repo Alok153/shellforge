@@ -21,7 +21,6 @@ import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -34,7 +33,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
@@ -46,9 +44,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.size
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -80,7 +76,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.termfold.app.core.AppViewModel
 import com.termfold.app.core.SessionPreset
@@ -98,7 +93,6 @@ import com.termfold.app.ui.components.NavTab
 import com.termfold.app.ui.components.rootTabSwipes
 import com.termfold.app.ui.components.rootTabSwipesEnabled
 import com.termfold.app.ui.screens.AgentSessionScreen
-import com.termfold.app.ui.screens.ChatModeScreen
 import com.termfold.app.ui.screens.ConfirmDialog
 import com.termfold.app.ui.screens.FileManagerScreen
 import com.termfold.app.ui.screens.FilesWorkspace
@@ -114,7 +108,6 @@ import com.termfold.app.ui.screens.SettingsUiState
 import com.termfold.app.ui.screens.TerminalScreen
 import com.termfold.app.ui.screens.TextPromptDialog
 import com.termfold.app.ui.theme.Palette
-import com.termfold.app.ui.theme.TermFoldIcons
 import com.termfold.app.ui.theme.TermFoldTheme
 import com.termfold.app.ui.theme.Motion
 
@@ -144,7 +137,7 @@ class MainActivity : TermFoldActivity() {
 
         setContent {
             TermFoldTheme {
-                AppRoot(viewModel)
+                TermFoldRoot(viewModel)
             }
         }
     }
@@ -264,107 +257,7 @@ internal suspend fun restartUniversalShell(context: Context): Boolean =
     UniversalShell.restart(context)
 
 @Composable
-internal fun AppRoot(viewModel: AppViewModel) {
-    var mode by rememberSaveable { mutableStateOf("workbench") }
-    val chat = mode == "chat"
-    val workbenchRequest by com.termfold.app.ui.screens.WorkbenchRequest.pending.collectAsStateWithLifecycle()
-    LaunchedEffect(workbenchRequest) {
-        if (workbenchRequest != null) mode = "workbench"
-    }
-    Column(modifier = Modifier.fillMaxSize().background(Palette.Bg)) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Start + WindowInsetsSides.End))
-                .padding(horizontal = 8.dp, vertical = 4.dp)
-                .height(36.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Row(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(11.dp))
-                    .background(Palette.Card)
-                    .border(1.dp, Palette.BorderSoft, RoundedCornerShape(11.dp))
-                    .padding(2.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                ModeSwitchTab(
-                    label = "Workbench",
-                    icon = TermFoldIcons.Terminal,
-                    selected = !chat,
-                    onClick = { mode = "workbench" },
-                )
-                ModeSwitchTab(
-                    label = "Chat",
-                    icon = TermFoldIcons.Chat,
-                    selected = chat,
-                    onClick = { mode = "chat" },
-                )
-            }
-            Spacer(Modifier.width(8.dp))
-            Text(
-                text = if (chat) "Native Chat" else "Projects · Files · Shell",
-                style = MaterialTheme.typography.labelSmall,
-                color = Palette.TextFaint,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
-            )
-        }
-        Box(
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth()
-                .consumeWindowInsets(WindowInsets.safeDrawing.only(WindowInsetsSides.Top)),
-        ) {
-            if (chat) {
-                ChatModeScreen(
-                    onOpenLocalModels = {
-                        com.termfold.app.llm.LocalModelsRequest.request()
-                        mode = "workbench"
-                    },
-                )
-            } else {
-                WorkbenchRoot(viewModel)
-            }
-        }
-    }
-}
-
-@Composable
-private fun ModeSwitchTab(
-    label: String,
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
-    selected: Boolean,
-    onClick: () -> Unit,
-) {
-    Row(
-        modifier = Modifier
-            .height(30.dp)
-            .clip(RoundedCornerShape(8.dp))
-            .background(if (selected) Palette.AccentSoft else Color.Transparent)
-            .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = null,
-            tint = if (selected) Palette.Accent else Palette.TextFaint,
-            modifier = Modifier.size(14.dp),
-        )
-        Spacer(Modifier.width(5.dp))
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
-            color = if (selected) Palette.Accent else Palette.TextDim,
-            maxLines = 1,
-        )
-    }
-}
-
-@Composable
-internal fun WorkbenchRoot(viewModel: AppViewModel) {
+internal fun TermFoldRoot(viewModel: AppViewModel) {
     val data by viewModel.folders.collectAsStateWithLifecycle()
     val shell by viewModel.shell.collectAsStateWithLifecycle()
     val context = LocalContext.current
@@ -409,38 +302,6 @@ internal fun WorkbenchRoot(viewModel: AppViewModel) {
         }
     }
     var filesOpen by rememberSaveable { mutableStateOf(false) }
-    var externalOpenFile by remember { mutableStateOf<String?>(null) }
-    var registeringProject by remember { mutableStateOf<String?>(null) }
-    val workbenchRequest by com.termfold.app.ui.screens.WorkbenchRequest.pending.collectAsStateWithLifecycle()
-    // "Open in Workbench" from Chat code blocks: register the project if needed, show its folder,
-    // and let FilesWorkspace open the saved file in the editor.
-    LaunchedEffect(workbenchRequest, data) {
-        val openRequest = workbenchRequest ?: return@LaunchedEffect
-        val dir = java.io.File(openRequest.projectDir)
-        if (!dir.isDirectory) {
-            com.termfold.app.ui.screens.WorkbenchRequest.consume(openRequest)
-            return@LaunchedEffect
-        }
-        val existing = data.folders.firstOrNull {
-            java.io.File(it.path).absolutePath == dir.absolutePath
-        }
-        if (existing != null) {
-            registeringProject = null
-            externalOpenFile = openRequest.filePath
-            destination = Destination.Folder(existing.id)
-            filesOpen = true
-            com.termfold.app.ui.screens.WorkbenchRequest.consume(openRequest)
-        } else if (registeringProject != dir.absolutePath) {
-            registeringProject = dir.absolutePath
-            viewModel.registerProjectDir(dir) { id ->
-                registeringProject = null
-                externalOpenFile = openRequest.filePath
-                destination = Destination.Folder(id)
-                filesOpen = true
-                com.termfold.app.ui.screens.WorkbenchRequest.consume(openRequest)
-            }
-        }
-    }
     val preview by com.termfold.app.preview.Preview.state.collectAsStateWithLifecycle()
     // On a tablet the preview sits beside the work; this is its share of the width.
     var previewFraction by rememberSaveable { mutableFloatStateOf(0.5f) }
@@ -671,8 +532,6 @@ internal fun WorkbenchRoot(viewModel: AppViewModel) {
                 filesOpen = filesOpen,
                 onCloseFiles = { filesOpen = false },
                 wide = windowWidth.isWide,
-                openFileRequest = externalOpenFile,
-                onOpenFileRequestConsumed = { externalOpenFile = null },
               ) {
                 AnimatedContent(
                     targetState = destination,
@@ -765,14 +624,10 @@ internal fun WorkbenchRoot(viewModel: AppViewModel) {
                                     onDeleteDefaultSession = viewModel::removeDefaultSession,
                                     onRestoreDefaultSessions = viewModel::restoreDefaultSessions,
                                     onApplyDefaultSessions = viewModel::applyDefaultSessions,
-                                    onSyncLocalPresets = viewModel::syncLocalWiringPresets,
                                     uiState = settingsState,
                                     wide = windowWidth.isWide,
                                     onDataRestored = viewModel::syncProjects,
                                     onOpenDrawer = { drawerOpen = true },
-                                    onOpenCloudShell = {
-                                        destination = Destination.UniversalShell(UniversalShell.PRIMARY)
-                                    },
                                 )
                             }
                             }
@@ -847,11 +702,6 @@ internal fun WorkbenchRoot(viewModel: AppViewModel) {
                         ),
                         filesOpen = filesOpen,
                         onToggleFiles = { filesOpen = !filesOpen },
-                        onOpenLocalModels = {
-                            destination = Destination.Tabs
-                            tab = NavTab.SETTINGS
-                            settingsState.page = SettingsPage.LocalModels
-                        },
                     )
                 }
 
@@ -903,11 +753,6 @@ internal fun WorkbenchRoot(viewModel: AppViewModel) {
                             },
                             filesOpen = filesOpen,
                             onToggleFiles = { filesOpen = !filesOpen },
-                            onOpenLocalModels = {
-                                destination = Destination.Tabs
-                                tab = NavTab.SETTINGS
-                                settingsState.page = SettingsPage.LocalModels
-                            },
                         )
                     }
                 }

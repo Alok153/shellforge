@@ -51,7 +51,6 @@
              bundled Khronos ICD loader. Declared optional so Android 12+ linker namespace allows
              dlopen("libOpenCL.so"/vendor ICDs) while devices without them stay on CPU fallback. -->
         <uses-native-library android:name="libOpenCL.so" android:required="false" />
-        <uses-native-library android:name="libvndksupport.so" android:required="false" />
         <uses-native-library android:name="libOpenCL-pixel.so" android:required="false" />
         <uses-native-library android:name="libOpenCL_adreno.so" android:required="false" />
         <uses-native-library android:name="libcdsprpc.so" android:required="false" />
